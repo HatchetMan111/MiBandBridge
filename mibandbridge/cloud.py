@@ -205,6 +205,21 @@ def submit_captcha(store: Store | None, code: str) -> dict:
     return start_login(store, username, password, captcha=code)
 
 
+def resend_code(store: Store | None = None) -> dict:
+    """2FA-Code erneut anfordern (gleiche Session)."""
+    with _lock:
+        sess = _state.login
+        stage = _state.stage
+    if sess is None or stage != "2fa":
+        raise CloudAuthError(
+            "Keine offene 2FA-Anmeldung (evtl. durch Neustart verloren). "
+            "Bitte E-Mail und Passwort erneut eingeben.")
+    sess.send_email_code()
+    with _lock:
+        _state.message = "Code erneut verschickt"
+    return login_state()
+
+
 def logout() -> None:
     """Tokens loeschen, Konto-Zuordnung bleibt sichtbar."""
     data = load_secrets()

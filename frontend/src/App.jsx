@@ -152,7 +152,7 @@ function Verlauf({ metrics, onPick, picked, series }) {
 }
 
 function Quellen({ status, onSync, onBle, busy, msg, mqtt, onMqtt, mqttMsg,
-                    onLogin, onCode, onLogout }) {
+                    onLogin, onCode, onLogout, onResend }) {
   const [userId, setUserId] = useState((status.cloud_login && status.cloud_login.username) || '');
   const [token, setToken] = useState('');
   const [code, setCode] = useState('');
@@ -217,6 +217,12 @@ function Quellen({ status, onSync, onBle, busy, msg, mqtt, onMqtt, mqttMsg,
             <div className="row" style={{marginTop: 10}}>
               <button className="act" disabled={busy} onClick={() => onCode(code)}>
                 Code bestätigen
+              </button>
+              <button className="ghost" disabled={busy} onClick={() => onResend()}>
+                Code erneut senden
+              </button>
+              <button className="ghost" disabled={busy} onClick={() => onLogout()}>
+                Abbrechen
               </button>
             </div>
           </div>
@@ -585,6 +591,19 @@ export default function App() {
     }
   };
 
+  const cloudResend = async () => {
+    setBusy(true);
+    try {
+      await api('/api/cloud/resend', { method: 'POST' });
+      flash('Neuer Code per E-Mail verschickt');
+      await load();
+    } catch (e) {
+      flash(`Code-Versand fehlgeschlagen: ${e.message}`, 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const cloudLogout = async () => {
     setBusy(true);
     try {
@@ -648,7 +667,8 @@ export default function App() {
             onSync={() => act('/api/sync/cloud', {}, 'Cloud-Sync')}
             onBle={() => act('/api/sync/ble', {}, 'BLE-Poll')}
             mqtt={status.mqtt} onMqtt={mqttAct} mqttMsg={mqttMsg}
-            onLogin={cloudLogin} onCode={cloudCode} onLogout={cloudLogout} />
+            onLogin={cloudLogin} onCode={cloudCode} onLogout={cloudLogout}
+            onResend={cloudResend} />
         )}
         {tab === 'einrichtung' && (
           <Einrichtung status={status} summary={summary} devices={devices}

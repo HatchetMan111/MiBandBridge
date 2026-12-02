@@ -143,6 +143,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._cloud_login(body)
         if u.path == "/api/cloud/code":
             return self._cloud_code(body)
+        if u.path == "/api/cloud/resend":
+            from .cloud import CloudAuthError, resend_code
+
+            try:
+                st = resend_code(self.store)
+            except CloudAuthError as e:
+                return self._json({"ok": False, "error": str(e)},
+                                  HTTPStatus.BAD_GATEWAY)
+            return self._json({"ok": True, "login": st})
         if u.path == "/api/cloud/logout":
             from .cloud import logout
 

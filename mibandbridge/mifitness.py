@@ -412,6 +412,11 @@ class Login:
                   "_json": "true", "ick": self.http.cookie("ick")},
             extra_headers={"X-Requested-With": "XMLHttpRequest"})
         j = r.json()
+        log.info("2FA verifyEmail: HTTP %s code=%s result=%s location=%s",
+                 r.status, j.get("code"), j.get("result"),
+                 "ja" if j.get("location") else "nein")
+        if not j:
+            log.warning("2FA verifyEmail: Antwort nicht lesbar: %s", r.text[:300])
         finish = j.get("location")
         numeric_user_id = ""
         if finish:
@@ -433,7 +438,8 @@ class Login:
             r1 = self.http.request("GET", finish)
             end_url = r1.headers.get("Location", "") or ""
         if not end_url:
-            raise CloudAuthError("Auth2/end-URL fehlt in der 2FA-Kette")
+            raise CloudAuthError(
+                f"Auth2/end-URL fehlt in der 2FA-Kette (finish={finish[:120]})")
 
         r2 = self.http.request("GET", end_url)
         if r2.status == 200 and "Tips" in r2.text[:2000]:
@@ -446,6 +452,9 @@ class Login:
             except json.JSONDecodeError:
                 log.warning("extension-pragma nicht lesbar: %s", ext[:120])
 
+        log.info("2FA Auth2/end: HTTP %s extension-pragma=%s Location=%s",
+                 r2.status, "ja" if ext else "nein",
+                 "ja" if r2.headers.get("Location") else "nein")
         sts_url = r2.headers.get("Location") or ""
         if not sts_url and r2.text:
             idx = r2.text.find("https://sts")
