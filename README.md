@@ -126,9 +126,9 @@ cd frontend && npm install && npm run build   # React/Vite-Build
 
 ## Cloud-Zugang
 
-Der Cloud-Weg braucht `user_id` + `passToken`. Beides steht in [docs/TOKEN.md](docs/TOKEN.md):
-Anmeldung auf `account.xiaomi.com` (sid=miothealth) → Devtools → Cookies.
-Ohne Cloud-Token geht auch **nur BLE** (`docs/QUELLEN.md`).
+Der Cloud-Weg meldet sich **mit E-Mail + Passwort + 2FA** an — die Bridge holt
+alle Tokens selbst und erneuert sie still. Details: [docs/TOKEN.md](docs/TOKEN.md).
+Ohne Cloud geht auch **nur BLE** (`docs/QUELLEN.md`).
 
 Wenn dir das Token-Handling zu fragil ist: die gepflegte HA-Integration
 [MilFitnessHass](https://github.com/batareya16/MiFitnessHass) loggt mit
