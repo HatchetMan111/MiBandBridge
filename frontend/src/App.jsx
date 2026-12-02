@@ -197,6 +197,17 @@ function Quellen({ status, onSync, onBle, busy, msg, mqtt, onMqtt, mqttMsg,
           {status.cloud_last ? ` · letzter Sync ${shortTime(status.cloud_last)}` : ''}
         </p>
 
+        {login.stage === 'error' && login.message && (
+          <div className="msg err" style={{whiteSpace:'pre-wrap', marginBottom:10}}>
+            <b>Anmeldung fehlgeschlagen:</b> {login.message}
+            <br />
+            <span style={{fontSize:12}}>
+              Meist ist der Code abgelaufen (10 Minuten) oder er wurde schon benutzt.
+              Nochmal „Anmelden" klicken → neuen Code anfordern.
+            </span>
+          </div>
+        )}
+
         {login && login.needs_code ? (
           <div style={{borderTop: '1px solid var(--line)', paddingTop: 10, marginTop: 10}}>
             <p><b>Code aus der E-Mail eingeben</b> ({login.username})</p>
