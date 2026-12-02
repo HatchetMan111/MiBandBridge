@@ -5,8 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+WorkingDirectory=/opt/mibandbridge
 EnvironmentFile=/etc/mibandbridge/env
-ExecStart=/usr/bin/python3 /opt/mibandbridge -m mibandbridge serve --host 0.0.0.0 --port 8790 --ble-interval 900
+ExecStart=/usr/bin/python3 -m mibandbridge serve --host 0.0.0.0 --port 8790 --ble-interval 900
 Restart=always
 RestartSec=5
 StandardOutput=journal

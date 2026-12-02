@@ -105,13 +105,13 @@ info "Template: $TEMPLATE"
 if [ "$EXISTING" -eq 0 ]; then
   say "Erstelle LXC $CT_ID ($HOSTNAME)"
   # Format ":<disk>" ist Pflicht, sonst landet das Volume auf der Root-Platte.
-  run pct create "$CT_ID" \
+  # Das Template ist bei pct create ein POSITIONALES Argument, nicht --ostemplate.
+  run pct create "$CT_ID" "local:vztmpl/${TEMPLATE}" \
     --hostname "$HOSTNAME" \
     --cores "$CORES" \
     --memory "$MEMORY" \
     --rootfs "${STORAGE}:${DISK}" \
     --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
-    --ostemplate "local:vztmpl/${TEMPLATE}" \
     --unprivileged 1 \
     --features "nesting=1,keyctl=1" \
     --onboot 1 \
@@ -154,9 +154,11 @@ if ! command -v node >/dev/null || [ "$(node -v 2>/dev/null | cut -c2- | cut -d.
   apt-get install -y -qq nodejs >/dev/null
 fi
 
-mkdir -p "$APP_DIR" "$DB_DIR" "$CONF_DIR"
+mkdir -p "$APP_DIR/mibandbridge" "$DB_DIR" "$CONF_DIR"
+# Paket-Ordner: __main__.py macht "from mibandbridge import ...", also muss das
+# Verzeichnis selbst mibandbridge heissen und auf sys.path liegen (WorkingDirectory).
 for f in __init__.py __main__.py store.py adapters.py sync.py server.py ble.py mqtt.py cloud.py; do
-  curl -fsSL "$REPO_RAW/mibandbridge/$f" -o "$APP_DIR/$f"
+  curl -fsSL "$REPO_RAW/mibandbridge/$f" -o "$APP_DIR/mibandbridge/$f"
 done
 mkdir -p "$APP_DIR/bin"
 curl -fsSL "$REPO_RAW/bin/miband-ble-poll" -o "$APP_DIR/bin/miband-ble-poll"
@@ -164,7 +166,7 @@ chmod +x "$APP_DIR/bin/miband-ble-poll"
 ln -sf "$APP_DIR/bin/miband-ble-poll" /usr/local/bin/miband-ble-poll
 
 # --- Frontend bauen (React/Vite) ----------------------------------------
-if [ ! -f "$APP_DIR/web/index.html" ] || [ "$FORCE" = "1" ]; then
+if [ ! -f "$APP_DIR/mibandbridge/web/index.html" ] || [ "$FORCE" = "1" ]; then
   TMP="$(mktemp -d)"
   cd "$TMP"
   curl -fsSL "$REPO_RAW/frontend/package.json" -o package.json
@@ -173,7 +175,7 @@ if [ ! -f "$APP_DIR/web/index.html" ] || [ "$FORCE" = "1" ]; then
     curl -fsSL "$REPO_RAW/frontend/$f" -o "$f"
   done
   npm install --no-audit --no-fund --silent
-  ./node_modules/.bin/vite build --outDir "$APP_DIR/web" --emptyOutDir
+  ./node_modules/.bin/vite build --outDir "$APP_DIR/mibandbridge/web" --emptyOutDir
   cd /
   rm -rf "$TMP"
 fi
@@ -202,8 +204,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+WorkingDirectory=$APP_DIR
 EnvironmentFile=$CONF_DIR/env
-ExecStart=/usr/bin/python3 $APP_DIR -m mibandbridge serve --host 0.0.0.0 --port $PORT --ble-interval $BLE_INTERVAL
+ExecStart=/usr/bin/python3 -m mibandbridge serve --host 0.0.0.0 --port $PORT --ble-interval $BLE_INTERVAL
 Restart=always
 RestartSec=5
 StandardOutput=journal
