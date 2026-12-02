@@ -186,6 +186,14 @@ function Quellen({ status, onSync, onBle, busy, msg, secrets, onSaveSecrets,
           Die App lädt die Daten in die Mi-Cloud; die Bridge holt sie von dort ab.
           Es wird nichts hochgeladen — nur gelesen.
         </p>
+        <p style={{fontSize: 12.5}}>
+          <b>Woher kommen die Werte?</b> Auf{' '}
+          <code>account.xiaomi.com</code> mit demselben Konto wie Mi Fitness anmelden,
+          dann in den Entwicklertools die Cookies <code>userId</code> und{' '}
+          <code>passToken</code> kopieren. Schritt für Schritt in{' '}
+          <a href="https://github.com/HatchetMan111/MiBandBridge/blob/main/docs/TOKEN.md"
+             target="_blank" rel="noreferrer" style={{color:'var(--lime)'}}>docs/TOKEN.md</a>.
+        </p>
         <p>
           Status: <span className={`badge ${status.cloud_ready ? 'on' : 'off'}`}>
             {status.cloud_ready ? 'Credentials vorhanden' : 'Credentials fehlen'}

@@ -73,7 +73,8 @@ pct reboot <CT-ID> && sleep 25 && curl -fsS http://<CT-IP>:8790/api/health
 Die App auf dem iPhone synchronisiert mit der Mi-Cloud. Die Bridge holt die
 Daten von dort — sie sendet nichts weg.
 
-1. `user_id` + `passToken` aus der Mi-Fitness-App besorgen.
+1. `user_id` + `passToken` besorgen — Schritt für Schritt in
+   [docs/TOKEN.md](docs/TOKEN.md) (Browser-Cookie, Android-App-Daten, iPhone).
 2. Unter „Quellen“ eintragen (liegen danach in
    `/etc/mibandbridge/secrets.json`, Modus 600).
 3. „Cloud-Sync starten“.
@@ -122,6 +123,16 @@ mibandbridge summary --day 2026-12-02
 python3 -m unittest discover -s tests -v      # 16 Tests
 cd frontend && npm install && npm run build   # React/Vite-Build
 ```
+
+## Cloud-Zugang
+
+Der Cloud-Weg braucht `user_id` + `passToken`. Beides steht in [docs/TOKEN.md](docs/TOKEN.md):
+Anmeldung auf `account.xiaomi.com` (sid=miothealth) → Devtools → Cookies.
+Ohne Cloud-Token geht auch **nur BLE** (`docs/QUELLEN.md`).
+
+Wenn dir das Token-Handling zu fragil ist: die gepflegte HA-Integration
+[MilFitnessHass](https://github.com/batareya16/MiFitnessHass) loggt mit
+Benutzername/Passwort/2FA ein und holt den Token selbst — parallel zur Bridge nutzbar.
 
 ## MQTT in der Weboberfläche
 
