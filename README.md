@@ -123,6 +123,18 @@ python3 -m unittest discover -s tests -v      # 16 Tests
 cd frontend && npm install && npm run build   # React/Vite-Build
 ```
 
+## MQTT in der Weboberfläche
+
+Unter **Quellen → Weg 3** stehen Broker-Host, Port und Topic-Prefix; ein Klick auf
+„Publisher starten" legt den systemd-Dienst `mibandbridge-mqtt` an und schaltet ihn
+frei, „Jetzt senden" publiziert sofort, „Stoppen" nimmt ihn wieder aus dem Verkehr.
+Den Status (Host, letztes Publish, aktiv) zeigt auch der Tab **Einstellungen**.
+
+## Feature-Ideen
+
+Siehe [docs/FEATURES.md](docs/FEATURES.md) — priorisierte Vorschläge für
+Aktivitätstracking älterer Menschen (Stufe 1 bis 3, inkl. Datenschutz).
+
 ## Sicherheitshinweis
 
 Die Web-UI und API liegen auf `0.0.0.0` und sind damit im LAN erreichbar. Der
