@@ -288,8 +288,8 @@ class MainWorkerWiringTest(unittest.TestCase):
         from mibandbridge import __main__ as m
 
         src = inspect.getsource(m)
-        self.assertIn("args=(store,)", src)
-        self.assertNotIn('kwargs={"interval": a.ble_interval}', src)
+        self.assertIn("target=ble_worker, args=(store,)", src)
+        self.assertIn("target=cloud_worker, args=(store,)", src)
 
 
 class WorkerTest(unittest.TestCase):
