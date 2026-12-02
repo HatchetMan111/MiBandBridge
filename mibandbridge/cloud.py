@@ -290,3 +290,19 @@ def sync(store: Store, *, days: int = 2, device: str | None = None) -> int:
     store.log("cloud", f"{n} Messwerte, {days} Tage, Basis {base}")
     log.info("Cloud-Sync: %s Messwerte von %s", n, label)
     return n
+
+def run_forever(store: Store, *, interval: float = 900.0, days: int = 2) -> None:
+    """Endlos-Sync im Hintergrund. Schluckt Fehler, damit der Worker lebt."""
+    import time
+
+    while True:
+        try:
+            n = sync(store, days=days)
+            log.info("Cloud-Worker: %s Messwerte", n)
+        except CloudError as e:
+            store.log("cloud", f"Worker: {e}")
+            log.warning("Cloud-Worker fehlgeschlagen:\n%s", e)
+        except Exception as e:  # noqa: BLE001 - Worker darf nie sterben
+            store.log("cloud", f"Worker unerwartet: {e}")
+            log.exception("Cloud-Worker unerwartet fehlgeschlagen")
+        time.sleep(interval)

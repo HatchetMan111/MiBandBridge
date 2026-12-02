@@ -279,5 +279,41 @@ class CloudTest(unittest.TestCase):
         self.assertIn("Ursache", str(cm.exception))
 
 
+class WorkerTest(unittest.TestCase):
+    """Dauer-Worker: Fehler duerfen den Thread nicht beenden."""
+
+    def test_cloud_worker_survives_error(self):
+        import threading
+        import time
+
+        from mibandbridge import cloud
+
+        tmp = tempfile.TemporaryDirectory()
+        store = Store(Path(tmp.name) / "w.db")
+        calls = {"n": 0}
+
+        def fake_sync(store, days=2):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise cloud.CloudError("letzter Endpunkt tot")
+            return 0
+
+        orig = cloud.sync
+        cloud.sync = fake_sync
+        try:
+            t = threading.Thread(target=cloud.run_forever, args=(store,),
+                                 kwargs={"interval": 0.05}, daemon=True)
+            t.start()
+            time.sleep(0.3)
+        finally:
+            cloud.sync = orig
+        self.assertGreaterEqual(calls["n"], 2)   # lief nach dem Fehler weiter
+        rows = [r["info"] for r in store._conn.execute(
+            "SELECT info FROM ingest_log WHERE source='cloud'")]
+        self.assertTrue(any("letzter Endpunkt tot" in (x or "") for x in rows))
+        store.close()
+        tmp.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -29,6 +29,10 @@ MEMORY="${MBB_MEMORY:-2048}"
 DISK="${MBB_DISK:-8}"
 PORT="${MBB_PORT:-8790}"
 BLE_INTERVAL="${MBB_BLE_INTERVAL:-900}"
+CLOUD_INTERVAL="${MBB_CLOUD_INTERVAL:-900}"
+MQTT_HOST="${MBB_MQTT_HOST:-}"
+MQTT_PORT="${MBB_MQTT_PORT:-1883}"
+MQTT_PREFIX="${MBB_MQTT_PREFIX:-miband}"
 STORAGE="${MBB_STORAGE:-}"
 BRIDGE="${MBB_BRIDGE:-vmbr0}"
 
@@ -135,9 +139,11 @@ pct exec "$CT_ID" -- ip -4 -o addr show dev eth0 2>/dev/null | grep -q 'inet ' \
 
 # --- 6) App im Container einrichten --------------------------------------
 say "Installiere Abhaengigkeiten und App in CT $CT_ID"
-pct exec "$CT_ID" -- bash -s "$PORT" "$BLE_INTERVAL" "$REPO_RAW" "${MBB_FORCE_BUILD:-0}" <<'INNER'
+pct exec "$CT_ID" -- bash -s "$PORT" "$BLE_INTERVAL" "$CLOUD_INTERVAL" "$REPO_RAW" "${MBB_FORCE_BUILD:-0}" \
+  "$MQTT_HOST" "$MQTT_PORT" "$MQTT_PREFIX" <<'INNER'
 set -euo pipefail
-PORT="$1"; BLE_INTERVAL="$2"; REPO_RAW="$3"; FORCE="$4"
+PORT="$1"; BLE_INTERVAL="$2"; CLOUD_INTERVAL="$3"; REPO_RAW="$4"; FORCE="$5"
+MQTT_HOST="$6"; MQTT_PORT="$7"; MQTT_PREFIX="$8"
 APP_DIR=/opt/mibandbridge
 CONF_DIR=/etc/mibandbridge
 DB_DIR=/var/lib/mibandbridge
@@ -191,6 +197,7 @@ MIBANDBRIDGE_DB=$DB_DIR/mibandbridge.db
 MIBANDBRIDGE_TOKEN=$TOKEN
 MIBANDBRIDGE_PORT=$PORT
 MBB_BLE_INTERVAL=$BLE_INTERVAL
+MBB_CLOUD_INTERVAL=$CLOUD_INTERVAL
 MBB_SECRETS=$CONF_DIR/secrets.json
 EOF
 chmod 600 "$CONF_DIR/env"
@@ -206,7 +213,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=$APP_DIR
 EnvironmentFile=$CONF_DIR/env
-ExecStart=/usr/bin/python3 -m mibandbridge serve --host 0.0.0.0 --port $PORT --ble-interval $BLE_INTERVAL
+ExecStart=/usr/bin/python3 -m mibandbridge serve --host 0.0.0.0 --port $PORT --ble-interval $BLE_INTERVAL --cloud-interval $CLOUD_INTERVAL
 Restart=always
 RestartSec=5
 StandardOutput=journal
@@ -215,6 +222,30 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# Optionaler MQTT-Dauerpublisher (nur wenn MBB_MQTT_HOST gesetzt ist)
+if [ -n "$MQTT_HOST" ]; then
+  cat > /etc/systemd/system/mibandbridge-mqtt.service <<UNIT
+[Unit]
+Description=MiBandBridge - MQTT-Publisher fuer Home Assistant
+After=network-online.target mibandbridge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$APP_DIR
+EnvironmentFile=$CONF_DIR/env
+ExecStart=/usr/bin/python3 -m mibandbridge mqtt --host $MQTT_HOST --port $MQTT_PORT --prefix $MQTT_PREFIX --interval 300 --loop
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable mibandbridge-mqtt >/dev/null 2>&1 || true
+  systemctl restart mibandbridge-mqtt
+fi
 
 systemctl daemon-reload
 systemctl enable mibandbridge >/dev/null 2>&1 || true
@@ -248,8 +279,10 @@ cat <<EOF
    1. Datenquelle in der Web UI unter "Quellen" waehlen:
         - Bluetooth direkt  (USB-Adapter am Host durchreichen, Backend band8)
         - Mi-Fitness-Cloud  (user_id + passToken aus der App)
-   2. Nach HA:  mibandbridge mqtt --host <broker> --discovery
-      (HA-Discovery, keine Automation noetig)
+   2. Nach HA:  MQTT-Broker erreichbar? Dann MBB_MQTT_HOST=<broker> setzen und
+      den Einzeiler erneut ausfuehren - er startet den Dauer-Publisher
+      (HA-Discovery, keine Automation noetig).
+      Intervalle: Cloud ${CLOUD_INTERVAL}s, BLE ${BLE_INTERVAL}s
 
   Logs:        pct exec $CT_ID -- journalctl -u mibandbridge -n 100
   Update:      diesen Einzeiler erneut ausfuehren (idempotent)

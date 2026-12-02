@@ -44,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--token", default=os.environ.get("MIBANDBRIDGE_TOKEN"))
     s.add_argument("--ble-interval", type=float, default=0.0,
                    help="BLE-Poll alle X Sekunden im Hintergrund (0 = aus)")
+    s.add_argument("--cloud-interval", type=float, default=0.0,
+                   help="Cloud-Sync alle X Sekunden im Hintergrund (0 = aus)")
 
     s = sub.add_parser("sync", help="Mi-Fitness-Export holen")
     s.add_argument("--force", action="store_true")
@@ -77,6 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--prefix", default="miband")
     s.add_argument("--interval", type=float, default=300.0)
     s.add_argument("--discovery", action="store_true", help="HA-Discovery-Topics senden")
+    s.add_argument("--loop", action="store_true",
+                   help="Dauerbetrieb: alle --interval Sekunden neu senden")
 
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
@@ -85,8 +89,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "serve":
         if a.ble_interval > 0:
-            from mibandbridge.ble import run_forever
-            threading.Thread(target=run_forever, kwargs={"interval": a.ble_interval},
+            from mibandbridge.ble import run_forever as ble_worker
+            threading.Thread(target=ble_worker, kwargs={"interval": a.ble_interval},
+                             daemon=True).start()
+        if a.cloud_interval > 0:
+            from mibandbridge.cloud import run_forever as cloud_worker
+            threading.Thread(target=cloud_worker, kwargs={"interval": a.cloud_interval},
                              daemon=True).start()
         httpd = serve(a.host, a.port, store, a.token, ble_interval=a.ble_interval)
         print(f"MiBandBridge läuft: http://{a.host}:{a.port}  (DB {a.db})")
@@ -129,7 +137,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "mqtt":
-        from mibandbridge.mqtt import Mqtt, publish_once
+        from mibandbridge.mqtt import Mqtt, mqtt_loop, publish_once
+        if a.loop:
+            print(f"MQTT-Loop alle {a.interval}s, Broker {a.host}:{a.port}")
+            mqtt_loop(store, a.host, a.port, user=a.user, password=a.password,
+                      prefix=a.prefix, interval=a.interval, discovery=True)
+            return 0
         with Mqtt(a.host, a.port, user=a.user, password=a.password) as m:
             n = publish_once(store, m, prefix=a.prefix, discovery=a.discovery)
         print(f"{n} MQTT-Topics gesendet")
