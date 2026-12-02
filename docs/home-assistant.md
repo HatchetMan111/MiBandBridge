@@ -1,4 +1,85 @@
-# Home Assistant anbinden
+# Home Assistant anbindung
+
+## Empfohlen: MQTT mit Discovery (Dauerbetrieb)
+
+Der Installer startet einen zweiten Service, sobald ein Broker bekannt ist:
+
+```bash
+MBB_MQTT_HOST=192.168.178.x MBB_CT_ID=116 \
+  bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/MiBandBridge/main/install/mibandbridge.sh)"
+```
+
+Danach legt Home Assistant die Sensoren selbst an
+(`homeassistant/sensor/miband_<metrik>/config`), inklusive `device_class`,
+`state_class` und Geräte-Zuordnung. Keine YAML nötig.
+
+Sensoren: `sensor.miband_steps`, `_distance`, `_calories`, `_heart_rate`,
+`_resting_heart_rate`, `_spo2`, `_stress`, `_sleep_total`, `_sleep_deep`,
+`_sleep_light`, `_sleep_rem`, `_sleep_awake`, `_battery`, `_weight`.
+
+## Aktualisierungsintervalle
+
+| Größe | Default | wo |
+|---|---|---|
+| Cloud-Sync (Mi Fitness) | 900 s = 15 min | `MBB_CLOUD_INTERVAL` |
+| BLE-Poll | 900 s = 15 min | `MBB_BLE_INTERVAL` |
+| MQTT-Publish | 300 s = 5 min | `--interval` im mqtt-Service |
+
+Für Aktivitätstracking älterer Menschen sind 15 min Cloud / 5 min MQTT ein
+guter Kompromiss: Schritte und Schlaf sind Tageswerte, die sich in der Cloud
+ohnehin nur in Blöcken ändern. Ein kürzeres Intervall bringt keine genaueren
+Werte, kostet aber Akku und API-Last.
+
+## Inaktivität / Auffälligkeiten (Automation)
+
+```yaml
+- id: miband_inaktiv
+  alias: "MiBand: keine Bewegung seit 3 h"
+  trigger:
+    - platform: state
+      entity_id: sensor.miband_steps
+      to: "0"
+      for: "03:00:00"
+  action:
+    - service: notify.mobile_app_phil
+      data:
+        message: "Band zeigt seit 3 h keine Schritte."
+```
+
+```yaml
+- id: miband_akku
+  alias: "MiBand: Akku laden"
+  trigger:
+    - platform: numeric_state
+      entity_id: sensor.miband_battery
+      below: 20
+  action:
+    - service: notify.mobile_app_phil
+      data: { message: "Mi-Band-Akku bei {{ states('sensor.miband_battery') }} %" }
+```
+
+```yaml
+- id: miband_ruhepuls
+  alias: "MiBand: Ruhepuls auffaellig"
+  trigger:
+    - platform: numeric_state
+      entity_id: sensor.miband_resting_heart_rate
+      above: 100
+  action:
+    - service: notify.mobile_app_phil
+      data: { message: "Ruhepuls hoch: {{ states('sensor.miband_resting_heart_rate') }} bpm" }
+```
+
+Wichtig: Das Band 9 hat **keine Sturzerkennung**. Für sowas braucht es eine
+separate Hardware (z. B. Notruf-Uhr) — die Bridge kann nur das melden, was das
+Band aufzeichnet.
+
+## MQTT selbst nachschauen
+
+```bash
+pct exec 116 -- journalctl -u mibandbridge-mqtt -n 50
+mosquitto_sub -h <broker> -t 'miband/#' -v
+```
 
 ## Variante 1: Werte aus HA lesen (HA ist die Quelle)
 
