@@ -19,7 +19,18 @@ APP_NAME="MiBandBridge"
 APP_DIR="/opt/mibandbridge"
 DB_DIR="/var/lib/mibandbridge"
 CONF_DIR="/etc/mibandbridge"
-REPO_RAW="${MBB_REPO_RAW:-https://raw.githubusercontent.com/HatchetMan111/MiBandBridge/main}"
+# GitHubs raw-CDN cacht "main" minutenlang. Darum wird der aktuelle Commit-SHA
+# ueber die API aufgeloest und der Download darauf gepinnt - sonst zieht ein
+# Update den Stand von vor dem letzten Push.
+REPO_SLUG="${MBB_REPO_SLUG:-HatchetMan111/MiBandBridge}"
+REPO_REF="${MBB_REPO_REF:-}"
+if [ -z "$REPO_REF" ]; then
+  REPO_REF="$(curl -fsSL "https://api.github.com/repos/${REPO_SLUG}/commits/main" 2>/dev/null \
+    | awk -F'"' '/"sha":[[:space:]]*"/{print $4; exit}')"
+  [ -n "$REPO_REF" ] || REPO_REF="main"
+fi
+REPO_RAW="${MBB_REPO_RAW:-https://raw.githubusercontent.com/${REPO_SLUG}/${REPO_REF}}"
+
 
 # --- Vorgaben -------------------------------------------------------------
 CT_ID="${MBB_CT_ID:-}"
@@ -59,6 +70,7 @@ run()  { info "+ $*"; "$@"; }
 
 # --- 0) Voraussetzungen ---------------------------------------------------
 say "Pruefe Voraussetzungen (Proxmox-Host)"
+info "Repo-Stand: ${REPO_SLUG}@${REPO_REF}"
 [ "$(id -u)" -eq 0 ] || die "Bitte als root auf dem Proxmox-Host ausfuehren."
 command -v pvesh >/dev/null || die "pvesh fehlt - das ist kein Proxmox-Host."
 command -v wget  >/dev/null || apt-get install -y -qq wget
