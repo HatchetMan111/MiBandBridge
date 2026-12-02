@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--tool", default=None, help="BLE-Werkzeug (Standard: band8)")
 
     s = sub.add_parser("mqtt", help="Tagessummen per MQTT senden")
-    s.add_argument("--host", required=True)
+    s.add_argument("--host", default=None)
     s.add_argument("--port", type=int, default=1883)
     s.add_argument("--user", default=None)
     s.add_argument("--password", default=None)
@@ -81,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--discovery", action="store_true", help="HA-Discovery-Topics senden")
     s.add_argument("--loop", action="store_true",
                    help="Dauerbetrieb: alle --interval Sekunden neu senden")
+    s.add_argument("--from-config", action="store_true",
+                   help="Host/Port/Prefix/Intervall aus der config lesen")
 
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
@@ -138,6 +140,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "mqtt":
         from mibandbridge.mqtt import Mqtt, mqtt_loop, publish_once
+
+        if a.from_config:
+            a.host = a.host or store.get_config("mqtt_host")
+            a.port = int(store.get_config("mqtt_port") or a.port)
+            a.prefix = store.get_config("mqtt_prefix") or a.prefix
+            a.interval = float(store.get_config("mqtt_interval") or a.interval)
+        if not a.host:
+            print("Kein MQTT-Host gesetzt (config mqtt_host oder --host).", file=sys.stderr)
+            return 2
         if a.loop:
             print(f"MQTT-Loop alle {a.interval}s, Broker {a.host}:{a.port}")
             mqtt_loop(store, a.host, a.port, user=a.user, password=a.password,

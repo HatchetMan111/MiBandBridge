@@ -158,6 +158,7 @@ def publish_once(store: Store, mqtt: Mqtt, *, prefix: str = "miband",
             mqtt.publish(f"homeassistant/sensor/miband_{metric}/config",
                          json.dumps(cfg), retain=True)
             n += 1
+    store.set_config("last_mqtt_publish", datetime.now(timezone.utc).isoformat(timespec="seconds"))
     store.log("mqtt", f"{n} Topics gesendet")
     log.info("MQTT: %s Topics", n)
     return n

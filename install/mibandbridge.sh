@@ -238,9 +238,9 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
 
-# Optionaler MQTT-Dauerpublisher (nur wenn MBB_MQTT_HOST gesetzt ist)
-if [ -n "$MQTT_HOST" ]; then
-  cat > /etc/systemd/system/mibandbridge-mqtt.service <<UNIT
+# MQTT-Dauerpublisher. Der Dienst liest Host/Port/Prefix aus der config,
+# damit er sich aus der Web-UI starten/stoppen lässt.
+cat > /etc/systemd/system/mibandbridge-mqtt.service <<UNIT
 [Unit]
 Description=MiBandBridge - MQTT-Publisher fuer Home Assistant
 After=network-online.target mibandbridge.service
@@ -250,16 +250,26 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=$APP_DIR
 EnvironmentFile=$CONF_DIR/env
-ExecStart=/usr/bin/python3 -m mibandbridge mqtt --host $MQTT_HOST --port $MQTT_PORT --prefix $MQTT_PREFIX --interval 300 --loop
+ExecStart=/usr/bin/python3 -m mibandbridge mqtt --from-config --loop
 Restart=always
 RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-  systemctl daemon-reload
-  systemctl enable mibandbridge-mqtt >/dev/null 2>&1 || true
-  systemctl restart mibandbridge-mqtt
+
+# Broker aus den Installationsvariablen in die config schreiben (Start per UI)
+if [ -n "$MQTT_HOST" ]; then
+  python3 - "$APP_DIR" "$MQTT_HOST" "$MQTT_PORT" "$MQTT_PREFIX" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from mibandbridge.store import Store
+s = Store("/var/lib/mibandbridge/mibandbridge.db")
+s.set_config("mqtt_host", sys.argv[2])
+s.set_config("mqtt_port", sys.argv[3])
+s.set_config("mqtt_prefix", sys.argv[4])
+print("MQTT-Host vorkonfiguriert:", sys.argv[2])
+PY
 fi
 
 systemctl daemon-reload

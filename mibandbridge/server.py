@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import subprocess
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .adapters import ingest_flat, ingest_mi_fitness
-from .store import Store
+from .store import Store, utcnow
 
 log = logging.getLogger("mibandbridge.server")
 WEB_DIR = Path(__file__).with_name("web")
@@ -137,6 +138,8 @@ class Handler(BaseHTTPRequestHandler):
                 log.exception("BLE-Poll fehlgeschlagen")
                 return self._json({"ok": False, "error": str(e)}, HTTPStatus.BAD_GATEWAY)
             return self._json({"ok": True, "ingested": n})
+        if u.path == "/api/mqtt":
+            return self._mqtt_control(body)
         if u.path == "/api/secrets":
             from .cloud import CloudError, save_secrets
 
@@ -154,6 +157,53 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
+    def _mqtt_control(self, body: dict) -> None:
+        """MQTT konfigurieren und den Publisher-Dienst starten/stoppen."""
+        action = body.get("action", "publish")
+        if body.get("host") is not None:
+            self.store.set_config("mqtt_host", str(body["host"]).strip())
+        if body.get("port") is not None:
+            self.store.set_config("mqtt_port", str(int(body["port"])))
+        if body.get("prefix"):
+            self.store.set_config("mqtt_prefix", str(body["prefix"]))
+        if body.get("interval") is not None:
+            self.store.set_config("mqtt_interval", str(float(body["interval"])))
+        host = self.store.get_config("mqtt_host") or ""
+
+        if action == "stop":
+            subprocess.run(["systemctl", "disable", "--now", "mibandbridge-mqtt"],
+                           capture_output=True, text=True)
+            return self._json({"ok": True, "running": False})
+
+        if not host:
+            return self._json({"ok": False, "error": "kein Host gesetzt"},
+                              HTTPStatus.BAD_REQUEST)
+
+        if action == "publish":
+            from .mqtt import Mqtt, publish_once
+
+            try:
+                with Mqtt(host, int(self.store.get_config("mqtt_port") or 1883)) as m:
+                    n = publish_once(self.store, m,
+                                     prefix=self.store.get_config("mqtt_prefix") or "miband",
+                                     discovery=True)
+                self.store.set_config("last_mqtt_publish", utcnow())
+            except (OSError, ConnectionError) as e:
+                return self._json({"ok": False, "error": f"{e.__class__.__name__}: {e}"},
+                                  HTTPStatus.BAD_GATEWAY)
+            return self._json({"ok": True, "published": n})
+
+        # action == "start"
+        subprocess.run(["systemctl", "enable", "mibandbridge-mqtt"],
+                       capture_output=True, text=True)
+        r = subprocess.run(["systemctl", "restart", "mibandbridge-mqtt"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return self._json({"ok": False,
+                               "error": (r.stderr or r.stdout).strip()[:400]},
+                              HTTPStatus.BAD_GATEWAY)
+        return self._json({"ok": True, "running": True})
+
     # ------------------------------------------------------------------ Status
     def _status(self) -> dict:
         import shutil
@@ -167,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT * FROM ingest_log ORDER BY id DESC LIMIT 20")]
         return {
             "mode": self.store.get_config("sync_mode") or "cloud",
+            "mqtt": self._mqtt_status(),
             "ble_interval": self.ble_interval,
             "ble_tool": ble_tool if shutil.which(ble_tool) else None,
             "ble_ready": bool(shutil.which(ble_tool)),
@@ -175,6 +226,27 @@ class Handler(BaseHTTPRequestHandler):
             "cloud_last": self.store.get_config("last_cloud_sync"),
             "secrets": {"user_id": secrets.get("user_id", "")},
             "log": log_rows,
+        }
+
+    def _mqtt_status(self) -> dict:
+        host = self.store.get_config("mqtt_host") or ""
+        active, enabled = False, False
+        if host:
+            for args, key in ((["is-active"], "a"), (["is-enabled"], "e")):
+                r = subprocess.run(["systemctl", *args, "mibandbridge-mqtt"],
+                                   capture_output=True, text=True)
+                if key == "a":
+                    active = r.returncode == 0
+                else:
+                    enabled = r.returncode == 0
+        return {
+            "host": host,
+            "port": int(self.store.get_config("mqtt_port") or 1883),
+            "prefix": self.store.get_config("mqtt_prefix") or "miband",
+            "interval": float(self.store.get_config("mqtt_interval") or 300),
+            "active": active,
+            "enabled": enabled,
+            "last_publish": self.store.get_config("last_mqtt_publish"),
         }
 
     def _file(self, name: str, *, inject_token: bool = False):

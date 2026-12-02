@@ -151,9 +151,14 @@ function Verlauf({ metrics, onPick, picked, series }) {
   );
 }
 
-function Quellen({ status, onSync, onBle, busy, msg, secrets, onSaveSecrets }) {
+function Quellen({ status, onSync, onBle, busy, msg, secrets, onSaveSecrets,
+                    mqtt, onMqtt, mqttMsg }) {
   const [userId, setUserId] = useState(secrets.user_id || '');
   const [token, setToken] = useState('');
+  const [host, setHost] = useState((mqtt && mqtt.host) || '');
+  const [port, setPort] = useState((mqtt && mqtt.port) || 1883);
+  const [prefix, setPrefix] = useState((mqtt && mqtt.prefix) || 'miband');
+  useEffect(() => { if (mqtt && mqtt.host) setHost(mqtt.host); }, [mqtt && mqtt.host]);
   return (
     <>
       <div className="panel">
@@ -199,6 +204,43 @@ function Quellen({ status, onSync, onBle, busy, msg, secrets, onSaveSecrets }) {
         </div>
       </div>
 
+      <div className="panel">
+        <h3>Weg 3 · MQTT → Home Assistant</h3>
+        <p>
+          Die Bridge sendet alle Tagessummen als MQTT-Topics
+          (<code>{prefix}/&lt;metrik&gt;/state</code>) plus Home-Assistant-Discovery.
+          HA legt die Sensoren dann automatisch an.
+        </p>
+        <p>
+          Status:{' '}
+          <span className={`badge ${mqtt && mqtt.active ? 'on' : 'off'}`}>
+            {mqtt && mqtt.active ? 'Publisher läuft' : 'Publisher aus'}
+          </span>{' '}
+          <span className="mono">{mqtt && mqtt.host ? `${mqtt.host}:${mqtt.port}` : 'kein Broker'}</span>
+          {mqtt && mqtt.last_publish ? ` · letztes Publish ${shortTime(mqtt.last_publish)}` : ''}
+        </p>
+        <label>Broker-Host</label>
+        <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="192.168.178.10" />
+        <label>Port</label>
+        <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
+        <label>Topic-Prefix</label>
+        <input value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder="miband" />
+        <div className="row" style={{ marginTop: 12 }}>
+          <button className="act" disabled={busy}
+            onClick={() => onMqtt('start', { host, port: Number(port) || 1883, prefix })}>
+            Publisher starten
+          </button>
+          <button className="ghost" disabled={busy}
+            onClick={() => onMqtt('publish', { host, port: Number(port) || 1883, prefix })}>
+            Jetzt senden
+          </button>
+          <button className="ghost" disabled={busy} onClick={() => onMqtt('stop', {})}>
+            Stoppen
+          </button>
+        </div>
+        {mqttMsg && <div className={`msg ${mqttMsg.kind}`}>{mqttMsg.text}</div>}
+      </div>
+
       {msg && <div className={`msg ${msg.kind}`}>{msg.text}</div>}
     </>
   );
@@ -221,6 +263,14 @@ function Einstellungen({ status }) {
         </p>
         <p>Deinstall: <code>bash /root/mibandbridge-uninstall.sh</code> (oder CT löschen)</p>
         <p>Logs: <code>journalctl -u mibandbridge -n 100</code></p>
+      </div>
+      <div className="panel">
+        <h3>MQTT</h3>
+        <p>Host: <b className="mono">{(status.mqtt && status.mqtt.host) || '–'}</b>{' '}
+          {status.mqtt && status.mqtt.host ? `:${status.mqtt.port}` : ''}</p>
+        <p>Prefix: <b className="mono">{status.mqtt ? status.mqtt.prefix : '–'}</b></p>
+        <p>Publish-Intervall: <b>{status.mqtt ? status.mqtt.interval : '–'} s</b></p>
+        <p>Letztes Publish: <b>{status.mqtt && status.mqtt.last_publish ? shortTime(status.mqtt.last_publish) : '–'}</b></p>
       </div>
       <div className="panel">
         <h3>Letzte Ereignisse</h3>
@@ -249,6 +299,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
+  const [mqttMsg, setMqttMsg] = useState(null);
 
   const flash = useCallback((text, kind = 'ok') => {
     setMsg({ text, kind });
@@ -292,6 +343,26 @@ export default function App() {
       await load();
     } catch (e) {
       flash(`${label} fehlgeschlagen: ${e.message}`, 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const mqttAct = async (action, body) => {
+    setBusy(true);
+    setMqttMsg(null);
+    try {
+      const r = await api('/api/mqtt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...body }),
+      });
+      const txt = action === 'publish' ? `${r.published} Topics gesendet`
+        : action === 'stop' ? 'Publisher gestoppt' : 'Publisher gestartet';
+      setMqttMsg({ text: txt, kind: 'ok' });
+      await load();
+    } catch (e) {
+      setMqttMsg({ text: `MQTT fehlgeschlagen: ${e.message}`, kind: 'err' });
     } finally {
       setBusy(false);
     }
@@ -345,7 +416,8 @@ export default function App() {
           <Quellen status={status} busy={busy} msg={msg}
             onSync={() => act('/api/sync/cloud', {}, 'Cloud-Sync')}
             onBle={() => act('/api/sync/ble', {}, 'BLE-Poll')}
-            secrets={status.secrets || {}} onSaveSecrets={saveSecrets} />
+            secrets={status.secrets || {}} onSaveSecrets={saveSecrets}
+            mqtt={status.mqtt} onMqtt={mqttAct} mqttMsg={mqttMsg} />
         )}
         {tab === 'einstellungen' && <Einstellungen status={status} />}
       </main>
