@@ -193,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             st = submit_code(self.store, code)
         except CloudAuthError as e:
+            log.warning("2FA-Code abgelehnt: %s", e)
             return self._json({"ok": False, "error": str(e)},
                               HTTPStatus.BAD_GATEWAY)
         return self._json({"ok": True, "login": st})

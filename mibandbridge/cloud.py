@@ -134,14 +134,25 @@ def start_login(store: Store | None, username: str, password: str,
     """Login starten. Rueckgabe meldet, ob 2FA/Captcha noetig ist."""
     region = (store.get_config("cloud_region") if store else None) or DEFAULT_REGION
     with _lock:
-        if _state.login is None:
+        # Immer frisch starten: eine abgelaufene Session aus einem Fehlversuch
+        # wuerde sonst weiterverwendet und jeder neue Code scheitert.
+        if _state.login is None or _state.stage in ("error", "idle", "done"):
             _state.login = Login(region)
+            _state.stage = "starting"
         sess = _state.login
     sess.region = region
     try:
         creds = sess.start(username, password, captcha=captcha)
     except TwoFactorRequired:
-        sess.send_email_code()
+        try:
+            sess.send_email_code()
+        except CloudAuthError as e:
+            log.error("E-Mail-Code konnte nicht angefordert werden: %s", e)
+            with _lock:
+                _state.stage = "error"
+                _state.message = f"Code-Versand fehlgeschlagen: {e}"
+                _state.login = None
+            raise
         with _lock:
             _state.stage = "2fa"
             _state.username = username
@@ -169,10 +180,17 @@ def submit_code(store: Store | None, code: str) -> dict:
         raise CloudAuthError("keine laufende Anmeldung - bitte neu starten")
     try:
         creds = sess.verify_email_code(code)
-    except CloudAuthError:
+    except CloudAuthError as e:
+        detail = str(e)
+        log.error("2FA-Code abgelehnt:\n%s", detail)
+        try:
+            store.log("cloud", f"2FA-Code: {detail[:400]}") if store else None
+        except Exception:  # noqa: BLE001
+            pass
         with _lock:
             _state.stage = "error"
-            _state.message = "Code abgelehnt oder abgelaufen"
+            _state.message = detail[:500]
+            _state.login = None      # naechster Versuch startet sauber
         raise
     _persist(creds, store)
     return login_state()
