@@ -74,15 +74,19 @@ else
 fi
 
 # --- 2) Storage waehlen (Thin-Pool bevorzugt) ----------------------------
+# Spalten von "pvesm status -content rootdir":
+#   Name($1) Type($2) Status($3) Total($4) Used($5) Available($6) %($7)
+# Der Content-Filter steht NICHT als Spalte in der Ausgabe - also nach Typ filtern.
 if [ -z "$STORAGE" ]; then
-  STORAGE="$(pvesm status -content rootdir 2>/dev/null \
-    | awk 'NR>1 && $2=="rootdir" && $3=="lvmthin" {print $1; exit}')"
-  [ -n "$STORAGE" ] || STORAGE="$(pvesm status -content rootdir 2>/dev/null \
-    | awk 'NR>1 && $2=="rootdir" && $3=="zfs" {print $1; exit}')"
-  [ -n "$STORAGE" ] || STORAGE="$(pvesm status -content rootdir 2>/dev/null \
-    | awk 'NR>1 && $2=="rootdir" && $3=="dir" {print $1; exit}')"
-  [ -n "$STORAGE" ] || die "kein Storage mit rootdir gefunden"
+  PM_STATUS="$(pvesm status -content rootdir 2>/dev/null || true)"
+  STORAGE="$(printf '%s\n' "$PM_STATUS" | awk 'NR>1 && $3=="active" && $2=="lvmthin" {print $1; exit}')"
+  [ -n "$STORAGE" ] || STORAGE="$(printf '%s\n' "$PM_STATUS" | awk 'NR>1 && $3=="active" && $2=="zfs" {print $1; exit}')"
+  [ -n "$STORAGE" ] || STORAGE="$(printf '%s\n' "$PM_STATUS" | awk 'NR>1 && $3=="active" && $2=="dir" {print $1; exit}')"
+  [ -n "$STORAGE" ] || die "kein aktiver Storage mit rootdir gefunden. Vorhanden:\n${PM_STATUS:-<keine Ausgabe>}"
 fi
+case "$STORAGE" in
+  local) warn "Storage 'local' ist ein dir-Storage auf der Host-Root-Platte - besser MBB_STORAGE=local-lvm setzen." ;;
+esac
 info "Storage: $STORAGE"
 
 # --- 3) Template ----------------------------------------------------------
@@ -118,7 +122,18 @@ else
   pct start "$CT_ID" 2>/dev/null || true
 fi
 
-# --- 5) App im Container einrichten --------------------------------------
+# --- 5) Auf Netz im Container warten ------------------------------------
+say "Warte auf Netz in CT $CT_ID"
+for _ in $(seq 1 30); do
+  if pct exec "$CT_ID" -- ip -4 -o addr show dev eth0 2>/dev/null | grep -q 'inet '; then
+    info "Netz ist da"; break
+  fi
+  sleep 2
+done
+pct exec "$CT_ID" -- ip -4 -o addr show dev eth0 2>/dev/null | grep -q 'inet ' \
+  || warn "CT $CT_ID hat nach 60s keine IPv4 - Installation koennte scheitern."
+
+# --- 6) App im Container einrichten --------------------------------------
 say "Installiere Abhaengigkeiten und App in CT $CT_ID"
 pct exec "$CT_ID" -- bash -s "$PORT" "$BLE_INTERVAL" "$REPO_RAW" "${MBB_FORCE_BUILD:-0}" <<'INNER'
 set -euo pipefail
@@ -213,7 +228,7 @@ fi
 echo "Verifikation: Service aktiv, Web UI antwortet auf Port $PORT"
 INNER
 
-# --- 6) Ergebnis ---------------------------------------------------------
+# --- 7) Ergebnis ---------------------------------------------------------
 IP="$(pct exec "$CT_ID" -- ip -4 -o addr show dev eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)"
 TOKEN="$(pct exec "$CT_ID" -- cat "$CONF_DIR/token" 2>/dev/null | tr -d '\r\n')"
 say "Fertig."
