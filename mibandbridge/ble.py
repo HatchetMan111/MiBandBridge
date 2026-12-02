@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from pathlib import Path
 from datetime import datetime, timezone
 
 from .store import Store
@@ -41,7 +42,9 @@ def poll_once(store: Store, *, tool: str | None = None, timeout: float = 30.0) -
     from .adapters import ingest_mi_fitness
 
     tool = tool or _tool_path(store)
-    cmd = [tool, "poll", "--json"]
+    # Das mitgelieferte Werkzeug nimmt kein "poll"-Unterkommando, Fremd-Backends
+    # (band8, mibandctl) schon.
+    cmd = [tool, "--json"] if Path(tool).name.startswith("miband-ble-poll") else [tool, "poll", "--json"]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:

@@ -279,6 +279,18 @@ class CloudTest(unittest.TestCase):
         self.assertIn("Ursache", str(cm.exception))
 
 
+class BleToolArgsTest(unittest.TestCase):
+    """miband-ble-poll darf kein 'poll'-Unterkommando bekommen (Regression)."""
+
+    def test_helper_called_without_poll(self):
+        import inspect
+
+        from mibandbridge import ble
+
+        src = inspect.getsource(ble.poll_once)
+        self.assertIn('startswith("miband-ble-poll")', src)
+
+
 class MainWorkerWiringTest(unittest.TestCase):
     """Der Serve-Start muss die Worker mit store-Argument starten (Regression)."""
 
