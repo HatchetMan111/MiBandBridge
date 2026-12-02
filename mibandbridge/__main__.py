@@ -90,12 +90,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "serve":
         if a.ble_interval > 0:
             from mibandbridge.ble import run_forever as ble_worker
-            threading.Thread(target=ble_worker, kwargs={"interval": a.ble_interval},
-                             daemon=True).start()
+            threading.Thread(target=ble_worker, args=(store,),
+                             kwargs={"interval": a.ble_interval}, daemon=True).start()
         if a.cloud_interval > 0:
             from mibandbridge.cloud import run_forever as cloud_worker
-            threading.Thread(target=cloud_worker, kwargs={"interval": a.cloud_interval},
-                             daemon=True).start()
+            threading.Thread(target=cloud_worker, args=(store,),
+                             kwargs={"interval": a.cloud_interval}, daemon=True).start()
         httpd = serve(a.host, a.port, store, a.token, ble_interval=a.ble_interval)
         print(f"MiBandBridge läuft: http://{a.host}:{a.port}  (DB {a.db})")
         try:

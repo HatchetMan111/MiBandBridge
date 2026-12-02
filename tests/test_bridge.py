@@ -279,6 +279,19 @@ class CloudTest(unittest.TestCase):
         self.assertIn("Ursache", str(cm.exception))
 
 
+class MainWorkerWiringTest(unittest.TestCase):
+    """Der Serve-Start muss die Worker mit store-Argument starten (Regression)."""
+
+    def test_serve_starts_workers(self):
+        import inspect
+
+        from mibandbridge import __main__ as m
+
+        src = inspect.getsource(m)
+        self.assertIn("args=(store,)", src)
+        self.assertNotIn('kwargs={"interval": a.ble_interval}', src)
+
+
 class WorkerTest(unittest.TestCase):
     """Dauer-Worker: Fehler duerfen den Thread nicht beenden."""
 
