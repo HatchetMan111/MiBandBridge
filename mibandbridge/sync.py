@@ -1,8 +1,8 @@
-"""Synchronisation: Mi-Fitness-Cloud -> SQLite.
+"""Synchronisations-Layer: zwei Wege, ein Ziel (SQLite).
 
-Der CLI-Adapter ruft ein externes Export-Werkzeug auf (mi_fitness_data_bridge,
-siehe docs/QUELLEN.md) und schiebt dessen JSON in den Store. So bleibt die
-Cloud-Anbindung austauschbar und die Bridge selbst cloudfrei.
+    cloud  - Mi-Fitness-Cloud (Standard-App auf dem iPhone), Standard
+    ble    - direkt per Bluetooth vom Band (braucht USB-Adapter am Host)
+    tool   - externes Export-Werkzeug (Fallback, falls die API sich aendert)
 """
 
 from __future__ import annotations
@@ -21,15 +21,34 @@ DEFAULT_TOOL = "mi-fitness-export"
 
 
 def run_sync(store: Store, *, force: bool = False, tool: str | None = None,
-             timeout: float = 120.0) -> int:
+             timeout: float = 120.0, mode: str | None = None) -> int:
+    mode = mode or store.get_config("sync_mode") or "cloud"
+    if mode == "ble":
+        from .ble import poll_once
+
+        return poll_once(store, tool=tool)
+    if mode == "tool":
+        return _run_tool(store, force=force, tool=tool, timeout=timeout)
+
+    from .cloud import CloudError, sync as cloud_sync
+
+    try:
+        return cloud_sync(store)
+    except CloudError as e:
+        store.log("cloud", f"Fehler: {e}")
+        log.error("Cloud-Sync fehlgeschlagen:\n%s", e)
+        raise
+
+
+def _run_tool(store: Store, *, force: bool, tool: str | None, timeout: float) -> int:
     tool = tool or store.get_config("export_tool") or DEFAULT_TOOL
     last = store.get_config("last_sync")
     if last and not force:
         log.debug("letzter Sync %s, force=False -> skip", last)
         return 0
-    cmd = [tool, "--json", "-"]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run([tool, "--json", "-"], capture_output=True, text=True,
+                              timeout=timeout)
     except FileNotFoundError:
         store.log("sync", f"Werkzeug fehlt: {tool}")
         log.warning("Export-Werkzeug %s nicht gefunden", tool)

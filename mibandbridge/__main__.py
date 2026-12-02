@@ -42,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8790)
     s.add_argument("--token", default=os.environ.get("MIBANDBRIDGE_TOKEN"))
+    s.add_argument("--ble-interval", type=float, default=0.0,
+                   help="BLE-Poll alle X Sekunden im Hintergrund (0 = aus)")
 
     s = sub.add_parser("sync", help="Mi-Fitness-Export holen")
     s.add_argument("--force", action="store_true")
@@ -86,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
             from mibandbridge.ble import run_forever
             threading.Thread(target=run_forever, kwargs={"interval": a.ble_interval},
                              daemon=True).start()
-        httpd = serve(a.host, a.port, store, a.token)
+        httpd = serve(a.host, a.port, store, a.token, ble_interval=a.ble_interval)
         print(f"MiBandBridge läuft: http://{a.host}:{a.port}  (DB {a.db})")
         try:
             while True:

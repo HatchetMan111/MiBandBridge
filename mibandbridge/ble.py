@@ -30,6 +30,12 @@ def _tool_path(store: Store) -> str:
     return store.get_config("ble_tool") or DEFAULT_TOOL
 
 
+def _now() -> str:
+    from .store import utcnow
+
+    return utcnow()
+
+
 def poll_once(store: Store, *, tool: str | None = None, timeout: float = 30.0) -> int:
     """Ein BLE-Poll: Werkzeug aufrufen, JSON vom Typ samples einspeisen."""
     from .adapters import ingest_mi_fitness
@@ -56,6 +62,7 @@ def poll_once(store: Store, *, tool: str | None = None, timeout: float = 30.0) -
     if not payload.get("samples"):
         log.debug("BLE-Poll ohne Daten")
         return 0
+    store.set_config("last_ble_poll", _now())
     if payload.get("battery") is not None:
         payload.setdefault("samples", []).append({"metric": "battery", "value": payload["battery"]})
         payload["battery"] = None  # nicht doppelt (Samples-Variante zaehlt)

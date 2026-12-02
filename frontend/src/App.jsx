@@ -1,0 +1,354 @@
+import React, { useCallback, useEffect, useState } from 'react';
+
+const LABEL = {
+  steps: 'Schritte', distance: 'Distanz', calories: 'Kalorien', floors: 'Etagen',
+  heart_rate: 'Herzfrequenz', resting_heart_rate: 'Ruhepuls', spo2: 'SpO₂',
+  stress: 'Stress', sleep_total: 'Schlaf gesamt', sleep_deep: 'Tiefschlaf',
+  sleep_light: 'Leichtschlaf', sleep_rem: 'REM-Schlaf', sleep_awake: 'Wach',
+  battery: 'Akku', weight: 'Gewicht', body_fat: 'Körperfett', vo2max: 'VO₂max',
+  body_temperature: 'Temperatur',
+};
+const UNIT = {
+  distance: 'm', calories: 'kcal', floors: '', sleep_total: 'min', sleep_deep: 'min',
+  sleep_light: 'min', sleep_rem: 'min', sleep_awake: 'min', heart_rate: 'bpm',
+  resting_heart_rate: 'bpm', spo2: '%', stress: '', battery: '%', weight: 'kg',
+  body_fat: '%', vo2max: 'ml/kg/min', body_temperature: '°C',
+};
+const ORDER = ['steps', 'distance', 'calories', 'floors', 'heart_rate', 'resting_heart_rate',
+  'spo2', 'stress', 'sleep_total', 'sleep_deep', 'sleep_light', 'sleep_rem', 'sleep_awake',
+  'battery', 'weight', 'body_fat', 'vo2max'];
+
+const fmt = (v) =>
+  v === null || v === undefined ? '–' : Number(v).toLocaleString('de-DE', { maximumFractionDigits: 1 });
+const shortTime = (iso) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+};
+
+const TOKEN = (typeof window !== 'undefined' && window.__MBB_TOKEN__) || '';
+
+async function api(path, opts) {
+  const r = await fetch(path, {
+    ...opts,
+    headers: { ...(opts && opts.headers), ...(TOKEN ? { 'X-Token': TOKEN } : {}) },
+  });
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  return data;
+}
+
+/* -------------------------------------------------------------- Sparkline */
+function Spark({ points, unit }) {
+  if (!points || points.length < 2) return <div className="empty">zu wenig Daten</div>;
+  const vals = points.map((p) => Number(p.value));
+  const min = Math.min(...vals), max = Math.max(...vals);
+  const span = max - min || 1;
+  const W = 600, H = 120, P = 6;
+  const xy = vals.map((v, i) => {
+    const x = P + (i * (W - 2 * P)) / (vals.length - 1);
+    const y = H - P - ((v - min) / span) * (H - 2 * P);
+    return [x, y];
+  });
+  const d = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const area = `${d} L${xy[xy.length - 1][0].toFixed(1)},${H - P} L${xy[0][0].toFixed(1)},${H - P} Z`;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Verlauf ${unit || ''}`}>
+      <line className="axis" x1={P} y1={H - P} x2={W - P} y2={H - P} />
+      <path className="area" d={area} />
+      <path className="line" d={d} />
+      <circle className="dot" cx={xy[xy.length - 1][0]} cy={xy[xy.length - 1][1]} r="3.5" />
+    </svg>
+  );
+}
+
+/* ------------------------------------------------------------------- Seiten */
+function Uebersicht({ summary, devices, loading }) {
+  const keys = ORDER.filter((k) => summary[k] !== undefined);
+  const rest = Object.keys(summary).filter((k) => !k.endsWith('__ts') && !keys.includes(k));
+  const all = [...keys, ...rest];
+  if (loading) return <div className="empty">Lade …</div>;
+  if (!all.length) {
+    return (
+      <div className="empty">
+        Noch keine Daten.<br />
+        Unter <b>Quellen</b> einen Sync starten (BLE oder Mi-Fitness-Cloud).
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="grid">
+        {all.map((k) => (
+          <div className="card" key={k}>
+            <h2>{LABEL[k] || k}</h2>
+            <div className="val">
+              {fmt(summary[k])}
+              {UNIT[k] ? <span className="unit">{UNIT[k]}</span> : null}
+            </div>
+            <div className="ts">{shortTime(summary[`${k}__ts`])}</div>
+          </div>
+        ))}
+      </div>
+      {devices.length > 0 && (
+        <>
+          <h2 className="sec">Geräte</h2>
+          <table>
+            <thead>
+              <tr><th>Gerät</th><th>Modell</th><th>Akku</th><th>Zuletzt</th></tr>
+            </thead>
+            <tbody>
+              {devices.map((d) => (
+                <tr key={d.device}>
+                  <td className="mono">{d.device}</td>
+                  <td>{d.model || '–'}</td>
+                  <td>{d.battery != null ? `${fmt(d.battery)} %` : '–'}</td>
+                  <td>{shortTime(d.last_seen)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </>
+  );
+}
+
+function Verlauf({ metrics, onPick, picked, series }) {
+  return (
+    <>
+      <div className="row">
+        {metrics.map((m) => (
+          <button key={m} className={picked === m ? 'act' : 'ghost'} onClick={() => onPick(m)}>
+            {LABEL[m] || m}
+          </button>
+        ))}
+      </div>
+      {!picked && <div className="empty">Metrik wählen</div>}
+      {picked && (
+        <div className="panel">
+          <h3>
+            {LABEL[picked] || picked} {UNIT[picked] ? `(${UNIT[picked]})` : ''} · {series.length} Werte
+          </h3>
+          <Spark points={series} unit={UNIT[picked]} />
+          <table style={{ marginTop: 14 }}>
+            <thead><tr><th>Zeit</th><th>Wert</th><th>Quelle</th></tr></thead>
+            <tbody>
+              {series.slice(-12).reverse().map((s) => (
+                <tr key={s.id}>
+                  <td>{shortTime(s.ts)}</td>
+                  <td>{fmt(s.value ?? s.text_value)}</td>
+                  <td>{s.source}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Quellen({ status, onSync, onBle, busy, msg, secrets, onSaveSecrets }) {
+  const [userId, setUserId] = useState(secrets.user_id || '');
+  const [token, setToken] = useState('');
+  return (
+    <>
+      <div className="panel">
+        <h3>Weg 1 · Bluetooth direkt (kein Cloud-Kontakt)</h3>
+        <p>
+          Braucht einen USB-Bluetooth-Adapter am Proxmox-Host, der an den LXC durchgereicht ist,
+          plus ein Backend, das das Band-Protokoll spricht (<code>band8</code> bzw. <code>mibandctl</code>).
+          Einmal-Paarung mit <code>encrypt_key</code> aus <code>huami-token</code>.
+        </p>
+        <p>
+          Status: <span className={`badge ${status.ble_ready ? 'on' : 'off'}`}>
+            {status.ble_ready ? 'bereit' : 'nicht bereit'}
+          </span>{' '}
+          <span className="mono">{status.ble_tool || 'kein Backend'}</span>
+          {status.ble_last ? ` · letzter Poll ${shortTime(status.ble_last)}` : ''}
+        </p>
+        <div className="row">
+          <button className="act" onClick={onBle} disabled={busy}>{busy ? '…' : 'BLE-Poll starten'}</button>
+        </div>
+      </div>
+
+      <div className="panel">
+        <h3>Weg 2 · Mi-Fitness-Cloud (Standard-App auf dem iPhone)</h3>
+        <p>
+          Die App lädt die Daten in die Mi-Cloud; die Bridge holt sie von dort ab.
+          Es wird nichts hochgeladen — nur gelesen.
+        </p>
+        <p>
+          Status: <span className={`badge ${status.cloud_ready ? 'on' : 'off'}`}>
+            {status.cloud_ready ? 'Credentials vorhanden' : 'Credentials fehlen'}
+          </span>{' '}
+          {status.cloud_last ? `· letzter Sync ${shortTime(status.cloud_last)}` : ''}
+        </p>
+        <label>User ID</label>
+        <input value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="1234567890" />
+        <label>Pass Token</label>
+        <input value={token} onChange={(e) => setToken(e.target.value)} placeholder="aus der Mi-Fitness-App" type="password" />
+        <div className="row" style={{ marginTop: 12 }}>
+          <button className="ghost" onClick={() => onSaveSecrets({ user_id: userId, pass_token: token })}>
+            Credentials speichern
+          </button>
+          <button className="act" onClick={onSync} disabled={busy}>{busy ? '…' : 'Cloud-Sync starten'}</button>
+        </div>
+      </div>
+
+      {msg && <div className={`msg ${msg.kind}`}>{msg.text}</div>}
+    </>
+  );
+}
+
+function Einstellungen({ status }) {
+  return (
+    <>
+      <div className="panel">
+        <h3>Laufzeit</h3>
+        <p>Modus: <b className="mono">{status.mode}</b></p>
+        <p>BLE-Intervall: <b className="mono">{status.ble_interval}s</b></p>
+        <p>Letzter Cloud-Sync: <b>{status.cloud_last ? shortTime(status.cloud_last) : '–'}</b></p>
+        <p>Letzter BLE-Poll: <b>{status.ble_last ? shortTime(status.ble_last) : '–'}</b></p>
+      </div>
+      <div className="panel">
+        <h3>Wartung</h3>
+        <p>
+          Update: <code>bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/MiBandBridge/main/install/mibandbridge.sh)"</code>
+        </p>
+        <p>Deinstall: <code>bash /root/mibandbridge-uninstall.sh</code> (oder CT löschen)</p>
+        <p>Logs: <code>journalctl -u mibandbridge -n 100</code></p>
+      </div>
+      <div className="panel">
+        <h3>Letzte Ereignisse</h3>
+        <table>
+          <thead><tr><th>Zeit</th><th>Quelle</th><th>Ereignis</th></tr></thead>
+          <tbody>
+            {(status.log || []).slice(0, 15).map((l) => (
+              <tr key={l.id}><td>{shortTime(l.ts)}</td><td>{l.source}</td><td>{l.info}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+/* --------------------------------------------------------------------- App */
+export default function App() {
+  const [tab, setTab] = useState('uebersicht');
+  const [summary, setSummary] = useState({});
+  const [devices, setDevices] = useState([]);
+  const [metrics, setMetrics] = useState([]);
+  const [status, setStatus] = useState({});
+  const [series, setSeries] = useState([]);
+  const [picked, setPicked] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+
+  const flash = useCallback((text, kind = 'ok') => {
+    setMsg({ text, kind });
+    setTimeout(() => setMsg(null), 6000);
+  }, []);
+
+  const load = useCallback(async () => {
+    try {
+      const [s, d, m, st] = await Promise.all([
+        api('/api/summary'), api('/api/devices'), api('/api/metrics'), api('/api/status'),
+      ]);
+      setSummary(s.values || {});
+      setDevices(d);
+      setMetrics(m);
+      setStatus(st);
+      if (!picked && m.length) setPicked(m.includes('steps') ? 'steps' : m[0]);
+    } catch (e) {
+      flash(`Laden fehlgeschlagen: ${e.message}`, 'err');
+    } finally {
+      setLoading(false);
+    }
+  }, [flash, picked]);
+
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!picked) return;
+    api(`/api/series?metric=${encodeURIComponent(picked)}&limit=200`)
+      .then(setSeries)
+      .catch((e) => flash(`Verlauf: ${e.message}`, 'err'));
+  }, [picked, flash, summary]);
+
+  const act = async (path, body, label) => {
+    setBusy(true);
+    try {
+      const r = await api(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      });
+      flash(`${label}: ${r.ingested ?? 0} Messwerte`);
+      await load();
+    } catch (e) {
+      flash(`${label} fehlgeschlagen: ${e.message}`, 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveSecrets = async (data) => {
+    setBusy(true);
+    try {
+      await api('/api/secrets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      flash('Credentials gespeichert');
+      await load();
+    } catch (e) {
+      flash(`Speichern fehlgeschlagen: ${e.message}`, 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const tabs = [
+    ['uebersicht', 'Übersicht'], ['verlauf', 'Verlauf'],
+    ['quellen', 'Quellen'], ['einstellungen', 'Einstellungen'],
+  ];
+  const modeLabel = status.mode === 'ble' ? 'BLE' : status.mode === 'cloud' ? 'Cloud' : status.mode || '–';
+
+  return (
+    <>
+      <header>
+        <h1>Mi<span>Band</span>Bridge</h1>
+        <span className={`badge ${status.ble_ready ? 'on' : 'off'}`}>BLE {status.ble_ready ? 'ok' : 'aus'}</span>
+        <span className={`badge ${status.cloud_ready ? 'on' : 'off'}`}>Cloud {status.cloud_ready ? 'ok' : 'offen'}</span>
+        <span className="spacer" />
+        <span className="badge">Modus {modeLabel}</span>
+        <nav>
+          {tabs.map(([id, label]) => (
+            <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+      </header>
+      <main>
+        {tab === 'uebersicht' && <Uebersicht summary={summary} devices={devices} loading={loading} />}
+        {tab === 'verlauf' && (
+          <Verlauf metrics={metrics} picked={picked} onPick={setPicked} series={series} />
+        )}
+        {tab === 'quellen' && (
+          <Quellen status={status} busy={busy} msg={msg}
+            onSync={() => act('/api/sync/cloud', {}, 'Cloud-Sync')}
+            onBle={() => act('/api/sync/ble', {}, 'BLE-Poll')}
+            secrets={status.secrets || {}} onSaveSecrets={saveSecrets} />
+        )}
+        {tab === 'einstellungen' && <Einstellungen status={status} />}
+      </main>
+    </>
+  );
+}

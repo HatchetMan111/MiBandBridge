@@ -1,109 +1,240 @@
 #!/usr/bin/env bash
-# MiBandBridge - Einzeiler-Installer fuer Proxmox (Debian 12/13 LXC).
-# Erwartet: root-Rechte im Zielsystem, Netzwerk nach github.com.
+# MiBandBridge - Proxmox-VE-Community-Scripts-konformer Einzeiler-Installer.
 #
-#   bash <(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/MiBandBridge/main/install/mibandbridge.sh)
+#   bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/MiBandBridge/main/install/mibandbridge.sh)"
 #
-# Variablen (optional):
-#   MBB_PORT=8790        HTTP-Port
-#   MBB_TOKEN=...        API-Token (sonst zufaellig erzeugt, in /etc/mibandbridge/token)
-#   MBB_DB=/var/lib/mibandbridge/mibandbridge.db
+# Variablen (optional, vor dem Aufruf exportieren):
+#   MBB_CT_ID=115        Container-ID (Standard: naechste freie)
+#   MBB_HOSTNAME=MiBandBridge
+#   MBB_CORES=2          MBB_MEMORY=2048   MBB_DISK=8
+#   MBB_PORT=8790
+#   MBB_BLE_INTERVAL=900   BLE-Poll im Hintergrund (0 = aus)
+#   MBB_STORAGE=local-lvm  Storage (Standard: erster Thin-Pool, dann ZFS/dir)
+#   MBB_BRIDGE=vmbr0
+#
+# Idempotent: ein zweiter Lauf aktualisiert nur, statt neu zu erstellen.
 set -euo pipefail
 
-PORT="${MBB_PORT:-8790}"
-DB="${MBB_DB:-/var/lib/mibandbridge/mibandbridge.db}"
+APP_NAME="MiBandBridge"
+APP_DIR="/opt/mibandbridge"
+DB_DIR="/var/lib/mibandbridge"
+CONF_DIR="/etc/mibandbridge"
 REPO_RAW="${MBB_REPO_RAW:-https://raw.githubusercontent.com/HatchetMan111/MiBandBridge/main}"
-APP_DIR=/opt/mibandbridge
-LOG=/var/log/mibandbridge-install.log
 
-say() { printf '\n\033[1;32m==>\033[0m %s\n' "$*"; }
+# --- Vorgaben -------------------------------------------------------------
+CT_ID="${MBB_CT_ID:-}"
+HOSTNAME="${MBB_HOSTNAME:-MiBandBridge}"
+CORES="${MBB_CORES:-2}"
+MEMORY="${MBB_MEMORY:-2048}"
+DISK="${MBB_DISK:-8}"
+PORT="${MBB_PORT:-8790}"
+BLE_INTERVAL="${MBB_BLE_INTERVAL:-900}"
+STORAGE="${MBB_STORAGE:-}"
+BRIDGE="${MBB_BRIDGE:-vmbr0}"
+
+# --- Logging: vollstaendige Fehlerkette ----------------------------------
+LOG_FILE="/var/log/mibandbridge-install.log"
+exec > >(tee -a "$LOG_FILE") 2>&1
+on_err() {
+  rc=$?
+  printf '\n===== FEHLER (Exit %s) =====\n' "$rc"
+  printf 'Log: %s\n' "$LOG_FILE"
+  printf 'Letzte 40 Zeilen:\n'
+  tail -n 40 "$LOG_FILE" || true
+  printf 'Debug: MBB_DEBUG=1 %s\n' "$0"
+}
+trap on_err ERR
+
+say()  { printf '\n\033[1;32m==>\033[0m %s\n' "$*"; }
+info() { printf '    %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+run()  { info "+ $*"; "$@"; }
 
-say "MiBandBridge-Installer (Port $PORT)"
-exec > >(tee -a "$LOG") 2>&1
+[ "${MBB_DEBUG:-0}" = "1" ] && set -x
 
-if [ "$(id -u)" -ne 0 ]; then
-  warn "Nicht root - versuche sudo."
-  exec sudo -E bash "$0" "$@"
+# --- 0) Voraussetzungen ---------------------------------------------------
+say "Pruefe Voraussetzungen (Proxmox-Host)"
+[ "$(id -u)" -eq 0 ] || die "Bitte als root auf dem Proxmox-Host ausfuehren."
+command -v pvesh >/dev/null || die "pvesh fehlt - das ist kein Proxmox-Host."
+command -v wget  >/dev/null || apt-get install -y -qq wget
+command -v curl  >/dev/null || apt-get install -y -qq curl
+
+# --- 1) Container-ID ------------------------------------------------------
+if [ -z "$CT_ID" ]; then
+  CT_ID="$(pvesh get /cluster/nextid | tr -d '\r\n')"
+  [ -n "$CT_ID" ] || die "konnte keine freie CT-ID ermitteln"
+  info "naechste freie CT-ID: $CT_ID"
+fi
+if [ -f "/etc/pve/lxc/$CT_ID.conf" ]; then
+  info "CT $CT_ID existiert schon -> Update-Modus"
+  EXISTING=1
+else
+  EXISTING=0
 fi
 
-# --- Pakete ---------------------------------------------------------------
-say "Pakete installieren"
+# --- 2) Storage waehlen (Thin-Pool bevorzugt) ----------------------------
+if [ -z "$STORAGE" ]; then
+  STORAGE="$(pvesm status -content rootdir 2>/dev/null \
+    | awk 'NR>1 && $2=="rootdir" && $3=="lvmthin" {print $1; exit}')"
+  [ -n "$STORAGE" ] || STORAGE="$(pvesm status -content rootdir 2>/dev/null \
+    | awk 'NR>1 && $2=="rootdir" && $3=="zfs" {print $1; exit}')"
+  [ -n "$STORAGE" ] || STORAGE="$(pvesm status -content rootdir 2>/dev/null \
+    | awk 'NR>1 && $2=="rootdir" && $3=="dir" {print $1; exit}')"
+  [ -n "$STORAGE" ] || die "kein Storage mit rootdir gefunden"
+fi
+info "Storage: $STORAGE"
+
+# --- 3) Template ----------------------------------------------------------
+TEMPLATE="$(pveam list local 2>/dev/null | awk '/debian-12|debian-13/ {print $1; exit}' | sed 's#local:vztmpl/##')"
+if [ -z "$TEMPLATE" ]; then
+  say "Lade Debian-Template"
+  pveam update >/dev/null
+  TEMPLATE="$(pveam available 2>/dev/null \
+    | awk '/debian-12-standard|debian-13-standard/ {print $2; exit}')"
+  [ -n "$TEMPLATE" ] || die "kein Debian-Template verfuegbar"
+  pveam download local "$TEMPLATE"
+fi
+info "Template: $TEMPLATE"
+
+# --- 4) Container erstellen ----------------------------------------------
+if [ "$EXISTING" -eq 0 ]; then
+  say "Erstelle LXC $CT_ID ($HOSTNAME)"
+  # Format ":<disk>" ist Pflicht, sonst landet das Volume auf der Root-Platte.
+  run pct create "$CT_ID" \
+    --hostname "$HOSTNAME" \
+    --cores "$CORES" \
+    --memory "$MEMORY" \
+    --rootfs "${STORAGE}:${DISK}" \
+    --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
+    --ostemplate "local:vztmpl/${TEMPLATE}" \
+    --unprivileged 1 \
+    --features "nesting=1,keyctl=1" \
+    --onboot 1 \
+    --description "MiBandBridge - lokale Mi-Band-Daten (SQLite) + MQTT/Home Assistant"
+  pct start "$CT_ID"
+else
+  say "CT $CT_ID wird weiterverwendet"
+  pct start "$CT_ID" 2>/dev/null || true
+fi
+
+# --- 5) App im Container einrichten --------------------------------------
+say "Installiere Abhaengigkeiten und App in CT $CT_ID"
+pct exec "$CT_ID" -- bash -s "$PORT" "$BLE_INTERVAL" "$REPO_RAW" "${MBB_FORCE_BUILD:-0}" <<'INNER'
+set -euo pipefail
+PORT="$1"; BLE_INTERVAL="$2"; REPO_RAW="$3"; FORCE="$4"
+APP_DIR=/opt/mibandbridge
+CONF_DIR=/etc/mibandbridge
+DB_DIR=/var/lib/mibandbridge
+LOG=/var/log/mibandbridge-install.log
+exec > >(tee -a "$LOG") 2>&1
+trap 'rc=$?; echo; echo "===== FEHLER IM CONTAINER (Exit $rc) ====="; tail -n 40 "$LOG"; exit $rc' ERR
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq python3 python3-venv curl ca-certificates >/dev/null
+apt-get install -y -qq python3 curl ca-certificates wget gnupg >/dev/null
 
-# --- App ------------------------------------------------------------------
-say "App nach $APP_DIR"
-mkdir -p "$APP_DIR" /var/lib/mibandbridge /etc/mibandbridge
-for f in __init__.py __main__.py store.py adapters.py sync.py server.py ble.py mqtt.py; do
+if ! command -v node >/dev/null || [ "$(node -v 2>/dev/null | cut -c2- | cut -d. -f1)" -lt 18 ]; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
+  apt-get install -y -qq nodejs >/dev/null
+fi
+
+mkdir -p "$APP_DIR" "$DB_DIR" "$CONF_DIR"
+for f in __init__.py __main__.py store.py adapters.py sync.py server.py ble.py mqtt.py cloud.py; do
   curl -fsSL "$REPO_RAW/mibandbridge/$f" -o "$APP_DIR/$f"
 done
 mkdir -p "$APP_DIR/bin"
 curl -fsSL "$REPO_RAW/bin/miband-ble-poll" -o "$APP_DIR/bin/miband-ble-poll"
 chmod +x "$APP_DIR/bin/miband-ble-poll"
 ln -sf "$APP_DIR/bin/miband-ble-poll" /usr/local/bin/miband-ble-poll
-mkdir -p "$APP_DIR/web"
-curl -fsSL "$REPO_RAW/mibandbridge/web/index.html" -o "$APP_DIR/web/index.html"
 
-# --- Token ----------------------------------------------------------------
-if [ ! -f /etc/mibandbridge/token ]; then
-  head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32 > /etc/mibandbridge/token
-  chmod 600 /etc/mibandbridge/token
+# --- Frontend bauen (React/Vite) ----------------------------------------
+if [ ! -f "$APP_DIR/web/index.html" ] || [ "$FORCE" = "1" ]; then
+  TMP="$(mktemp -d)"
+  cd "$TMP"
+  curl -fsSL "$REPO_RAW/frontend/package.json" -o package.json
+  for f in index.html vite.config.js src/main.jsx src/App.jsx src/style.css; do
+    mkdir -p "$(dirname "$f")"
+    curl -fsSL "$REPO_RAW/frontend/$f" -o "$f"
+  done
+  npm install --no-audit --no-fund --silent
+  ./node_modules/.bin/vite build --outDir "$APP_DIR/web" --emptyOutDir
+  cd /
+  rm -rf "$TMP"
 fi
-TOKEN="$(cat /etc/mibandbridge/token)"
 
-# --- Config ---------------------------------------------------------------
-cat > /etc/mibandbridge/env <<EOF
-MIBANDBRIDGE_DB=$DB
+# --- Token + Config -----------------------------------------------------
+if [ ! -f "$CONF_DIR/token" ]; then
+  head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32 > "$CONF_DIR/token"
+  chmod 600 "$CONF_DIR/token"
+fi
+TOKEN="$(cat "$CONF_DIR/token")"
+cat > "$CONF_DIR/env" <<EOF
+MIBANDBRIDGE_DB=$DB_DIR/mibandbridge.db
 MIBANDBRIDGE_TOKEN=$TOKEN
 MIBANDBRIDGE_PORT=$PORT
-MBB_BLE_INTERVAL=${MBB_BLE_INTERVAL:-0}
+MBB_BLE_INTERVAL=$BLE_INTERVAL
+MBB_SECRETS=$CONF_DIR/secrets.json
 EOF
-chmod 600 /etc/mibandbridge/env
+chmod 600 "$CONF_DIR/env"
 
-# --- systemd --------------------------------------------------------------
-say "systemd-Service einrichten"
+# --- systemd ------------------------------------------------------------
 cat > /etc/systemd/system/mibandbridge.service <<EOF
 [Unit]
-Description=MiBandBridge - lokale Mi-Band-Daten + Home-Assistant-Anbindung
+Description=MiBandBridge - lokale Mi-Band-Daten + MQTT/Home Assistant
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=/etc/mibandbridge/env
-ExecStart=/usr/bin/python3 $APP_DIR -m mibandbridge serve --host 0.0.0.0 --port $PORT --ble-interval ${MBB_BLE_INTERVAL:-0}
+EnvironmentFile=$CONF_DIR/env
+ExecStart=/usr/bin/python3 $APP_DIR -m mibandbridge serve --host 0.0.0.0 --port $PORT --ble-interval $BLE_INTERVAL
 Restart=always
 RestartSec=5
-User=root
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable mibandbridge >/dev/null 2>&1
+systemctl enable mibandbridge >/dev/null 2>&1 || true
 systemctl restart mibandbridge
+sleep 3
 
-# --- Hinweise: Home-Assistant-Automation ------------------------------------
+# --- Verifikation -------------------------------------------------------
+if ! systemctl is-active --quiet mibandbridge; then
+  echo "SERVICE NICHT AKTIV. journalctl -u mibandbridge -n 60:"; journalctl -u mibandbridge -n 60 --no-pager; exit 1
+fi
+if ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null; then
+  echo "WEB UI antwortet nicht auf Port $PORT:"; journalctl -u mibandbridge -n 60 --no-pager; exit 1
+fi
+echo "Verifikation: Service aktiv, Web UI antwortet auf Port $PORT"
+INNER
+
+# --- 6) Ergebnis ---------------------------------------------------------
+IP="$(pct exec "$CT_ID" -- ip -4 -o addr show dev eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)"
+TOKEN="$(pct exec "$CT_ID" -- cat "$CONF_DIR/token" 2>/dev/null | tr -d '\r\n')"
 say "Fertig."
 cat <<EOF
 
-  MiBandBridge läuft auf  http://$(hostname -I 2>/dev/null | awk '{print $1}'):$PORT
-  API-Token:                 $TOKEN   (auch in /etc/mibandbridge/token)
-  Datenbank:                 $DB
+  $APP_NAME läuft in CT $CT_ID ($HOSTNAME)
+  Web UI:      http://${IP:-<CT-IP>}:$PORT
+  API-Token:   $TOKEN
+  Datenbank:   $DB_DIR/mibandbridge.db (in CT $CT_ID)
+  Storage:     $STORAGE (Thin-Pool, Format :$DISK)
+  Reboot:      onboot=1, Service Restart=always
 
-  Nächste Schritte:
-   1. Datenquelle wählen (docs/QUELLEN.md):
-        a) BLE direkt (kein Cloud-Upload): Adapter per USB durchreichen,
-             Backend 'band8' installieren, MBB_BLE_INTERVAL setzen, neu starten
-        b) Home Assistant:    mibandbridge ha --url http://<ha>:8123 --token <HA-TOKEN>
-        c) MQTT/Gadgetbridge: POST /api/ingest mit {"steps":..,"heart_rate":..}
-        d) Cloud-Export:      Export-Werkzeug, dann POST /api/sync
-   2. Nach HA: mibandbridge mqtt --host <broker> --discovery
-      (HA-Discovery, keine Automation nötig) - oder Event-Variante aus
-      docs/home-assistant.md
+  Naechste Schritte:
+   1. Datenquelle in der Web UI unter "Quellen" waehlen:
+        - Bluetooth direkt  (USB-Adapter am Host durchreichen, Backend band8)
+        - Mi-Fitness-Cloud  (user_id + passToken aus der App)
+   2. Nach HA:  mibandbridge mqtt --host <broker> --discovery
+      (HA-Discovery, keine Automation noetig)
 
-  Log: $LOG
+  Logs:        pct exec $CT_ID -- journalctl -u mibandbridge -n 100
+  Update:      diesen Einzeiler erneut ausfuehren (idempotent)
+  Deinstall:   pct stop $CT_ID && pct destroy $CT_ID
+  Reboot-Test: pct reboot $CT_ID && sleep 25 && curl -fsS http://${IP:-<CT-IP>}:$PORT/api/health
 EOF

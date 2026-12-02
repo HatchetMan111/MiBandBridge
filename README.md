@@ -1,33 +1,104 @@
 # MiBandBridge
 
-Lokale Sammelstelle für die Daten deines **Xiaomi Smart Band 9** — ohne
-Cloud-Upload, mit SQLite im LXC und MQTT/REST-Anbindung an Home Assistant.
+Lokale Anwendung für die Daten deines **Xiaomi Smart Band** — zwei Wege, ein
+Ziel (SQLite im LXC), plus MQTT-Anbindung an Home Assistant. **Kein Cloud-Upload**,
+die Bridge liest nur.
 
 ```
-Band 9 ──BLE──► USB-Adapter am Proxmox-Host ──► LXC: MiBandBridge
--band8-Backend          │                       │
-                        │                       ├─ SQLite (samples, devices)
-                        │                       ├─ REST + Web-UI :8790
-                        │                       └─ MQTT ──► Home Assistant
-                        └─ (kein Cloud-Kontakt)
+Weg 1 (BLE)     Band ──BLE──► USB-Adapter am Proxmox-Host ──► LXC ──┐
+                                                                    ├─► SQLite ─► REST/Web-UI :8790
+Weg 2 (Cloud)   Mi Fitness (iOS) ──► Mi-Cloud ──► Bridge (nur abholen)┘         │
+                                                                    └─► MQTT ─► Home Assistant
 ```
 
-## Installation (Proxmox-LXC)
+## Einzeiler-Installation (Proxmox-Host, als root)
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/MiBandBridge/main/install/mibandbridge.sh)
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/MiBandBridge/main/install/mibandbridge.sh)"
 ```
 
-Danach: `http://<lxc-ip>:8790` (Token in `/etc/mibandbridge/token`).
+Das Script erstellt einen **unprivilegierten LXC** mit der **nächsten freien
+CT-ID** (Standard: 2 vCPU, 2 GB RAM, 8 GB Disk), wählt automatisch einen
+**Thin-Pool** (`lvmthin`, sonst ZFS/dir) als Storage, baut das React/Vite-Frontend
+im Container, richtet den systemd-Service ein und verifiziert Service + Web-UI.
+
+Variablen:
+
+```bash
+MBB_CT_ID=120 MBB_PORT=8790 MBB_BLE_INTERVAL=900 MBB_STORAGE=local-lvm \
+  bash -c "$(wget -qLO - .../install/mibandbridge.sh)"
+```
+
+Danach: **http://<CT-IP>:8790** (Token steht in `/etc/mibandbridge/token` und wird
+der UI automatisch injiziert).
+
+## Update / Deinstall / Reboot-Test
+
+```bash
+# Update (idempotent, gleicher Einzeiler)
+bash -c "$(wget -qLO - .../install/mibandbridge.sh)"
+
+# Deinstall
+bash -c "$(wget -qLO - .../install/uninstall.sh)"
+
+# Reboot-Test
+pct reboot <CT-ID> && sleep 25 && curl -fsS http://<CT-IP>:8790/api/health
+```
+
+## Bedienung
+
+| Tab | Inhalt |
+|---|---|
+| Übersicht | Tagessummen (Schritte, HF, Schlaf, Akku …) + Geräte |
+| Verlauf | Metrik wählen, Sparkline + Rohwerte |
+| Quellen | BLE-Status + Poll-Button, Cloud-Credentials + Sync-Button |
+| Einstellungen | Modus, Intervalle, letzte Ereignisse, Wartung |
+
+## Datenquellen
+
+### Weg 1 — Bluetooth direkt (ohne Cloud)
+
+1. USB-Bluetooth-Adapter am Proxmox-Host, an den LXC durchreichen
+   (`qm set <vmid> -usb0 host=...`).
+2. Backend installieren, das das Band-Protokoll spricht:
+   `band8` ([Shunamxiao/xiaomi-band8](https://github.com/Shunamxiao/xiaomi-band8),
+   verifiziert für Band 8, gleiches Protokoll für Band 9) oder
+   `mibandctl` ([miband-mcp](https://github.com/kirisawa-subaru/miband-mcp)).
+3. Einmal-Paarung: `encrypt_key` (16 Byte) mit
+   [`huami-token`](https://codeberg.org/argrento/huami-token) holen.
+4. In der UI „BLE-Poll starten“ oder `MBB_BLE_INTERVAL=900` setzen.
+
+### Weg 2 — Mi-Fitness-Cloud (Standard-App)
+
+Die App auf dem iPhone synchronisiert mit der Mi-Cloud. Die Bridge holt die
+Daten von dort — sie sendet nichts weg.
+
+1. `user_id` + `passToken` aus der Mi-Fitness-App besorgen.
+2. Unter „Quellen“ eintragen (liegen danach in
+   `/etc/mibandbridge/secrets.json`, Modus 600).
+3. „Cloud-Sync starten“.
+
+Endpunkte sind konfigurierbar (`cloud_base`, `endpoint.<art>` in der config),
+weil Xiaomi die Huami-API ändert. Die Bridge lernt den ersten Endpunkt, der
+antwortet, und speichert ihn.
+
+### Weg 3 — Home Assistant / MQTT
+
+```bash
+mibandbridge mqtt --host <broker> --port 1883 --discovery
+```
+
+Sendet `<prefix>/<metrik>/state` plus HA-Discovery unter
+`homeassistant/sensor/miband_<metrik>/config` — keine Automation nötig.
 
 ## CLI
 
 ```bash
 mibandbridge serve --port 8790 [--ble-interval 900]
-mibandbridge ble                        # ein BLE-Poll (Band -> LXC)
+mibandbridge sync            # Modus aus der config (Standard: cloud)
+mibandbridge ble             # ein BLE-Poll
 mibandbridge mqtt --host <broker> --discovery
-mibandbridge sync --force               # Cloud-Export (optional)
-mibandbridge ha --url http://ha:8123 --token TOKEN
+mibandbridge ha --url http://ha:8123 --token <TOKEN>
 mibandbridge summary --day 2026-12-02
 ```
 
@@ -35,41 +106,45 @@ mibandbridge summary --day 2026-12-02
 
 | Methode | Pfad | Zweck |
 |---|---|---|
-| GET  | `/api/summary?day=YYYY-MM-DD` | Tagessummen |
-| GET  | `/api/metrics` | vorhandene Metriken |
-| GET  | `/api/series?metric=steps&since=…` | Rohreihen |
-| GET  | `/api/devices` | Geräte + Akku |
-| POST | `/api/ingest` | `{device, samples:[…]}` oder flaches Dict |
-| POST | `/api/ingest/ha` | aus HA lesen |
-| POST | `/api/sync` | Cloud-Export anstoßen |
+| GET  | `/api/health` | Health-Check (ohne Token) |
+| GET  | `/api/summary?day=…` | Tagessummen |
+| GET  | `/api/status` | Modus, Readiness, letzte Läufe, Log |
+| GET  | `/api/metrics` · `/api/series` · `/api/devices` | Rohdaten |
+| POST | `/api/ingest` | `{device, samples:[…]}` |
+| POST | `/api/sync/cloud` · `/api/sync/ble` | Sync anstoßen |
+| POST | `/api/secrets` | Cloud-Credentials speichern |
 
-Header `X-Token: <token>` ist Pflicht, sobald ein Token gesetzt ist.
-
-## MQTT
-
-`mibandbridge mqtt --host <broker> --discovery` sendet pro Metrik
-`<prefix>/<metrik>/state` plus Home-Assistant-Discovery unter
-`homeassistant/sensor/miband_<metrik>/config`. Keine Automation nötig.
-
-## Datenmodell
-
-`samples(metric, ts, value, text_value, unit, source, device, meta)` —
-eine Zeile pro Messwert, `source` ∈ `mi_fitness | ha | mqtt | ble | manual`.
-Doppelte `(metric, ts, source, device)` werden überschrieben (idempotent).
+`X-Token: <token>` ist für `/api/*` Pflicht (Ausnahme `/api/health`).
 
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v     # 11 Tests
+python3 -m unittest discover -s tests -v      # 16 Tests
+cd frontend && npm install && npm run build   # React/Vite-Build
 ```
 
-## Geräte-Support
+## Sicherheitshinweis
 
-| Band | BLE-Backend | Status |
-|---|---|---|
-| Band 8 | `band8` | Protokoll verifiziert (auth + Akku + Notification) |
-| Band 9 | `band8` (gleiches Protokoll) | Gadgetbridge liest es, Backend-Freigabe testen |
-| Band 10 | `mibandctl` | Gadgetbridge-Backend |
+Die Web-UI und API liegen auf `0.0.0.0` und sind damit im LAN erreichbar. Der
+API-Token schützt `/api/*`, steckt aber im ausgelieferten `index.html` — wer die
+Seite laden kann, hat ihn. Für den Heimgebrauch gedacht; nicht ohne Firewall/
+VPN ins Internet stellen. Die Datenbank enthält Gesundheitsdaten (Schlaf, HF,
+Gewicht) — entsprechend behandeln.
 
-Auth-Key (`encrypt_key`) holt `huami-token` aus den Mi-Servern — einmalig,
-dann bleibt alles lokal.
+## Projektstruktur
+
+```
+mibandbridge/        Python-Backend (nur stdlib)
+  store.py           SQLite-Layer
+  adapters.py        Quellen -> Store
+  cloud.py           Mi-Fitness-Cloud (Weg 2)
+  ble.py             BLE-Poll (Weg 1)
+  mqtt.py            MQTT-Publisher + HA-Discovery
+  server.py          HTTP + React-UI
+  web/               Vite-Build (wird vom Installer erzeugt)
+frontend/            React + Vite
+bin/miband-ble-poll  BLE-Backend-Adapter
+install/             Proxmox-Einzeiler + Deinstall
+deploy/              systemd-Unit
+tests/               16 Tests
+```

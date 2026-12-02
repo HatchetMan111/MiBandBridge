@@ -1,109 +1,14 @@
 <!DOCTYPE html>
 <html lang="de">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MiBandBridge</title>
-<style>
-  :root { --bg:#0f1216; --card:#171c22; --line:#252d36; --text:#e7edf3; --dim:#92a0ae; --lime:#c8f560; }
-  * { box-sizing:border-box }
-  body { margin:0; background:var(--bg); color:var(--text);
-         font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
-  header { padding:18px 20px; border-bottom:1px solid var(--line);
-           display:flex; align-items:baseline; gap:12px; flex-wrap:wrap }
-  h1 { font-size:17px; margin:0; letter-spacing:.2px }
-  h1 span { color:var(--lime) }
-  .dim { color:var(--dim); font-size:13px }
-  main { padding:20px; max-width:1100px; margin:0 auto }
-  .grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)) }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px }
-  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.6px;
-             color:var(--dim); margin:0 0 6px; font-weight:600 }
-  .val { font-size:26px; font-weight:600; font-variant-numeric:tabular-nums }
-  .unit { font-size:12px; color:var(--dim); margin-left:3px }
-  .ts { font-size:11px; color:var(--dim); margin-top:4px }
-  table { width:100%; border-collapse:collapse; margin-top:8px; font-size:13px }
-  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line) }
-  th { color:var(--dim); font-weight:600; font-size:11px; text-transform:uppercase }
-  button { background:var(--lime); color:#10140a; border:0; border-radius:8px;
-           padding:8px 14px; font-weight:600; cursor:pointer }
-  button.ghost { background:transparent; color:var(--text); border:1px solid var(--line) }
-  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:18px 0 8px }
-  .empty { color:var(--dim); padding:20px 0 }
-  code { background:#0b0e12; padding:1px 5px; border-radius:4px; font-size:12px }
-</style>
-</head>
-<body>
-<header>
-  <h1>Mi<span>Band</span>Bridge</h1>
-  <span class="dim">lokal · SQLite · <span id="count">–</span> Messwerte</span>
-</header>
-<main>
-  <div class="row">
-    <button onclick="load()">Aktualisieren</button>
-    <button class="ghost" onclick="post('/api/sync',{})">Mi-Fitness-Sync</button>
-    <span class="dim" id="msg"></span>
-  </div>
-  <div class="grid" id="cards"><div class="empty">Lade …</div></div>
-
-  <div class="row"><h1 style="font-size:15px">Geräte</h1></div>
-  <table><thead><tr><th>Gerät</th><th>Modell</th><th>Akku</th><th>Zuletzt</th></tr></thead>
-  <tbody id="devs"><tr><td colspan="4" class="dim">–</td></tr></tbody></table>
-</main>
-<script>
-const LABEL = { steps:"Schritte", distance:"Distanz", calories:"Kalorien", floors:"Etagen",
-  heart_rate:"Herzfrequenz", resting_heart_rate:"Ruhepuls", spo2:"SpO₂", stress:"Stress",
-  sleep_total:"Schlaf gesamt", sleep_deep:"Tiefschlaf", sleep_light:"Leichtschlaf",
-  sleep_rem:"REM", sleep_awake:"Wach", battery:"Akku", weight:"Gewicht",
-  body_fat:"Körperfett", vo2max:"VO₂max" };
-const UNIT = { distance:"m", calories:"kcal", sleep_total:"min", sleep_deep:"min",
-  sleep_light:"min", sleep_rem:"min", sleep_awake:"min", heart_rate:"bpm",
-  resting_heart_rate:"bpm", spo2:"%", battery:"%", weight:"kg", body_fat:"%", vo2max:"ml/kg/min" };
-
-async function api(p, opt) {
-  const r = await fetch(p, opt);
-  if (!r.ok) throw new Error("HTTP " + r.status);
-  return r.json();
-}
-function fmt(v) {
-  if (v === null || v === undefined) return "–";
-  return Number(v).toLocaleString("de-DE", { maximumFractionDigits: 1 });
-}
-function show(m) { document.getElementById("msg").textContent = m; setTimeout(() => {
-  if (document.getElementById("msg").textContent === m) document.getElementById("msg").textContent = "";
-}, 4000); }
-
-async function post(p, body) {
-  try { const r = await api(p, { method:"POST", headers:{"Content-Type":"application/json"},
-                                 body: JSON.stringify(body) });
-        show("OK – " + (r.ingested ?? 0) + " Messwerte"); load(); }
-  catch (e) { show("Fehler: " + e.message); }
-}
-
-async function load() {
-  try {
-    const s = await api("/api/summary");
-    const keys = Object.keys(s).filter(k => !k.endsWith("__ts"));
-    const cards = document.getElementById("cards");
-    if (!keys.length) { cards.innerHTML = '<div class="empty">Noch keine Daten. ' +
-      'Erst Sync ausführen oder per <code>POST /api/ingest</code> liefern.</div>'; }
-    else cards.innerHTML = keys.map(k => `
-      <div class="card"><h2>${LABEL[k] || k}</h2>
-        <div class="val">${fmt(s[k])}<span class="unit">${UNIT[k] || ""}</span></div>
-        <div class="ts">${s[k + "__ts"] ? new Date(s[k + "__ts"]).toLocaleString("de-DE") : ""}</div>
-      </div>`).join("");
-    const m = await api("/api/metrics");
-    document.getElementById("count").textContent = m.length;
-    const devs = await api("/api/devices");
-    document.getElementById("devs").innerHTML = devs.length
-      ? devs.map(d => `<tr><td>${d.device}</td><td>${d.model || "–"}</td>
-          <td>${d.battery != null ? fmt(d.battery) + " %" : "–"}</td>
-          <td>${d.last_seen ? new Date(d.last_seen).toLocaleString("de-DE") : "–"}</td></tr>`).join("")
-      : '<tr><td colspan="4" class="dim">–</td></tr>';
-  } catch (e) { show("Fehler: " + e.message); }
-}
-load();
-setInterval(load, 60000);
-</script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MiBandBridge</title>
+    <script type="module" crossorigin src="./assets/index-C4OWmmps.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-Cz1EW1D7.css">
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>window.__MBB_TOKEN__=""</script>
+  </body>
 </html>

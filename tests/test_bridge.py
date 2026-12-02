@@ -222,5 +222,62 @@ class BlePollTest(unittest.TestCase):
         self.assertEqual(metrics, ["steps", "battery"])  # unbekannt verworfen
 
 
+class CloudTest(unittest.TestCase):
+    """Mi-Fitness-Cloud: Normalisierung + Fehlerkette."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "c.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_normalize_activity(self):
+        from mibandbridge.cloud import normalize_activity
+
+        out = normalize_activity({"summary": {"steps": 8123, "distance": 6100,
+                                              "calories": 412, "floors": 9}},
+                                 "2026-12-02", "band9")
+        m = {x["metric"]: x["value"] for x in out}
+        self.assertEqual(m["steps"], 8123)
+        self.assertEqual(m["distance"], 6100)
+
+    def test_normalize_sleep_minutes(self):
+        from mibandbridge.cloud import normalize_sleep
+
+        out = normalize_sleep({"summary": {"totalSleep": 420, "deepSleep": 96,
+                                           "lightSleep": 214, "remSleep": 80,
+                                           "awakeSleep": 30}}, "2026-12-02", "b")
+        m = {x["metric"]: x["value"] for x in out}
+        self.assertEqual(m["sleep_total"], 420)
+        self.assertEqual(m["sleep_deep"] + m["sleep_light"] + m["sleep_rem"], 390)
+
+    def test_missing_credentials_error_chain(self):
+        from mibandbridge.cloud import CloudError, credentials
+
+        with self.assertRaises(CloudError) as cm:
+            credentials(self.store)
+        msg = str(cm.exception)
+        self.assertIn("user_id", msg)
+        self.assertIn("pass_token", msg)   # vollstaendige Kette, nicht nur letzte Zeile
+
+    def test_as_list_variants(self):
+        from mibandbridge.cloud import _as_list
+
+        self.assertEqual(_as_list({"data": [{"a": 1}]}), [{"a": 1}])
+        self.assertEqual(_as_list({"data": {"a": 1}}), [{"a": 1}])
+        self.assertEqual(_as_list([{"b": 2}]), [{"b": 2}])
+        self.assertEqual(_as_list("kaputt"), [])
+
+    def test_http_error_chain(self):
+        from mibandbridge.cloud import CloudError, MiFitnessClient
+
+        c = MiFitnessClient("1", "t", base_url="http://127.0.0.1:1")
+        with self.assertRaises(CloudError) as cm:
+            c.activity("2026-12-02")
+        self.assertIn("Ursache", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

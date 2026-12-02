@@ -1,4 +1,4 @@
-"""Winziger HTTP-Server: REST-API + Web-UI, nur Standardbibliothek."""
+"""HTTP-Server: React-UI + REST-API, nur Standardbibliothek."""
 
 from __future__ import annotations
 
@@ -16,12 +16,23 @@ from .store import Store
 
 log = logging.getLogger("mibandbridge.server")
 WEB_DIR = Path(__file__).with_name("web")
+TOKEN_PLACEHOLDER = 'window.__MBB_TOKEN__=""'
+
+
+def load_existing() -> dict:
+    from .cloud import load_secrets
+
+    try:
+        return load_secrets()
+    except Exception:  # noqa: BLE001 - secrets darf den Server nie kippen
+        return {}
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "MiBandBridge/0.1"
     store: Store  # vom Server gesetzt
     token: str | None = None
+    ble_interval: float = 0.0
 
     # ------------------------------------------------------------- Hilfszeug
     def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8") -> None:
@@ -30,9 +41,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
-    def _json(self, obj, code: int = 200, qs: dict | None = None) -> None:
+    def _json(self, obj, code: int = 200) -> None:
         self._send(code, json.dumps(obj, ensure_ascii=False, default=str).encode())
 
     def _auth_ok(self) -> bool:
@@ -57,9 +71,12 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         if u.path in ("/", "/index.html"):
-            return self._file("index.html")
+            return self._file("index.html", inject_token=True)
         if u.path == "/api/health":
             return self._json({"ok": True, "version": "0.1.0"})
+        rel = u.path.lstrip("/")
+        if rel.startswith("assets/") or rel.endswith((".js", ".css", ".svg", ".png", ".ico")):
+            return self._file(rel)  # statisch, ohne Token (die UI braucht sie)
         if not self._auth_ok():
             return self._json({"error": "auth"}, HTTPStatus.UNAUTHORIZED)
         if u.path == "/api/summary":
@@ -69,6 +86,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self.store.metrics())
         if u.path == "/api/devices":
             return self._json([dict(r) for r in self.store.devices()])
+        if u.path == "/api/status":
+            return self._json(self._status())
         if u.path == "/api/series":
             metric = (q.get("metric") or [""])[0]
             if not metric:
@@ -100,27 +119,85 @@ class Handler(BaseHTTPRequestHandler):
             n = ha_states(self.store, body.get("base_url", ""), body.get("token", ""),
                           body.get("prefix", "miband_"))
             return self._json({"ok": True, "ingested": n})
-        if u.path == "/api/sync":
+        if u.path in ("/api/sync", "/api/sync/cloud"):
             from .sync import run_sync
 
-            n = run_sync(self.store, force=True)
+            try:
+                n = run_sync(self.store, force=True, mode="cloud")
+            except Exception as e:  # Fehlerkette vollstaendig zurueckgeben
+                log.exception("Cloud-Sync fehlgeschlagen")
+                return self._json({"ok": False, "error": str(e)}, HTTPStatus.BAD_GATEWAY)
             return self._json({"ok": True, "ingested": n})
+        if u.path == "/api/sync/ble":
+            from .ble import poll_once
+
+            try:
+                n = poll_once(self.store)
+            except Exception as e:
+                log.exception("BLE-Poll fehlgeschlagen")
+                return self._json({"ok": False, "error": str(e)}, HTTPStatus.BAD_GATEWAY)
+            return self._json({"ok": True, "ingested": n})
+        if u.path == "/api/secrets":
+            from .cloud import CloudError, save_secrets
+
+            data = {k: v for k, v in body.items()
+                    if k in ("user_id", "pass_token", "base_url") and v}
+            if not data:
+                return self._json({"error": "keine Credentials geliefert"},
+                                  HTTPStatus.BAD_REQUEST)
+            try:
+                save_secrets({**load_existing(), **data})
+            except (CloudError, OSError) as e:
+                return self._json({"error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            if data.get("user_id"):
+                self.store.set_config("cloud_user_id", data["user_id"])
+            return self._json({"ok": True})
         return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
-    def _file(self, name: str):
-        p = WEB_DIR / name
+    # ------------------------------------------------------------------ Status
+    def _status(self) -> dict:
+        import shutil
+
+        try:
+            secrets = load_existing()
+        except Exception:  # noqa: BLE001
+            secrets = {}
+        ble_tool = self.store.get_config("ble_tool") or "miband-ble-poll"
+        log_rows = [dict(r) for r in self.store._conn.execute(
+            "SELECT * FROM ingest_log ORDER BY id DESC LIMIT 20")]
+        return {
+            "mode": self.store.get_config("sync_mode") or "cloud",
+            "ble_interval": self.ble_interval,
+            "ble_tool": ble_tool if shutil.which(ble_tool) else None,
+            "ble_ready": bool(shutil.which(ble_tool)),
+            "ble_last": self.store.get_config("last_ble_poll"),
+            "cloud_ready": bool(secrets.get("user_id") and secrets.get("pass_token")),
+            "cloud_last": self.store.get_config("last_cloud_sync"),
+            "secrets": {"user_id": secrets.get("user_id", "")},
+            "log": log_rows,
+        }
+
+    def _file(self, name: str, *, inject_token: bool = False):
+        p = (WEB_DIR / name).resolve()
+        if not str(p).startswith(str(WEB_DIR.resolve())):
+            return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
         if not p.is_file():
             return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
         ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype == "application/javascript":
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype += "; charset=utf-8"
-        self._send(200, p.read_bytes(), ctype)
+        data = p.read_bytes()
+        if inject_token and self.token:
+            data = data.replace(TOKEN_PLACEHOLDER.encode(),
+                                f'window.__MBB_TOKEN__="{self.token}"'.encode())
+        self._send(200, data, ctype)
 
 
-def serve(host: str, port: int, store: Store, token: str | None = None) -> ThreadingHTTPServer:
-    handler = type("BoundHandler", (Handler,), {"store": store, "token": token})
+def serve(host: str, port: int, store: Store, token: str | None = None,
+          ble_interval: float = 0.0) -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,),
+                   {"store": store, "token": token, "ble_interval": ble_interval})
     httpd = ThreadingHTTPServer((host, port), handler)
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log.info("HTTP auf http://%s:%d", host, port)
     return httpd
