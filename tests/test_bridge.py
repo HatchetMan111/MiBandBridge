@@ -3,6 +3,7 @@
 
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -125,6 +126,100 @@ class HttpTest(unittest.TestCase):
     def test_index(self):
         with urllib.request.urlopen(self.base + "/", timeout=5) as r:
             self.assertIn(b"MiBandBridge", r.read())
+
+
+class MqttTest(unittest.TestCase):
+    """MQTT-Publisher gegen einen Fake-Broker (Nachbau von MQTT 3.1.1)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "m.db")
+        ingest_mi_fitness(self.store, SAMPLE)
+        self.srv = socket.socket()
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(1)
+        self.port = self.srv.getsockname()[1]
+        self.received: list[tuple[str, str]] = []
+        self.t = threading.Thread(target=self._serve, daemon=True)
+        self.t.start()
+
+    def tearDown(self):
+        self.srv.close()
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _serve(self):
+        try:
+            self.srv.settimeout(5)
+            conn, _ = self.srv.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(5)
+            conn.recv(4096)                       # CONNECT
+            conn.sendall(bytes([0x20, 0x02, 0, 0]))  # CONNACK
+            buf = b""
+            while True:
+                try:
+                    d = conn.recv(65535)
+                except OSError:
+                    break
+                if not d:
+                    break
+                buf += d
+                while len(buf) >= 2:
+                    b0 = buf[0]
+                    mult, ln, i = 1, 0, 1
+                    while True:
+                        if i >= len(buf):
+                            ln = None
+                            break
+                        eb = buf[i]; i += 1
+                        ln += (eb & 127) * mult
+                        mult *= 128
+                        if not eb & 0x80:
+                            break
+                    if ln is None or len(buf) < i + ln:
+                        break
+                    body = buf[i:i + ln]; buf = buf[i + ln:]
+                    if b0 >> 4 == 3:
+                        tl = (body[0] << 8) | body[1]
+                        self.received.append((body[2:2 + tl].decode(),
+                                              body[2 + tl:].decode()))
+                    elif b0 >> 4 == 14:
+                        conn.sendall(bytes([0xD0, 0x00]))
+
+    def test_publish_with_discovery(self):
+        from mibandbridge.mqtt import Mqtt, publish_once
+
+        with Mqtt("127.0.0.1", self.port, client_id="test") as m:
+            n = publish_once(self.store, m, prefix="miband", discovery=True)
+        self.t.join(timeout=3)
+        topics = dict(self.received)
+        # 6 Metriken (5 Samples + Akku) + 6 Discovery-Configs
+        self.assertEqual(n, 12)
+        self.assertEqual(topics["miband/steps/state"], "8123.0")
+        self.assertIn("homeassistant/sensor/miband_steps/config", topics)
+        self.assertIn('"state_class": "total_increasing"', topics["homeassistant/sensor/miband_steps/config"])
+
+
+class BlePollTest(unittest.TestCase):
+    def test_normalize(self):
+        import importlib.machinery
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[1] / "bin" / "miband-ble-poll"
+        loader = importlib.machinery.SourceFileLoader("poll", str(path))
+        spec = importlib.util.spec_from_loader("poll", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        out = mod.normalize({"device": "AA", "battery": 74,
+                             "samples": [{"metric": "steps", "value": 5},
+                                         {"metric": "unbekannt", "value": 1}]})
+        self.assertEqual(out["device"], "AA")
+        metrics = [x["metric"] for x in out["samples"]]
+        self.assertEqual(metrics, ["steps", "battery"])  # unbekannt verworfen
 
 
 if __name__ == "__main__":

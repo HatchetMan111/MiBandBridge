@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -63,12 +64,28 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("metrics", help="vorhandene Metriken")
 
+    s = sub.add_parser("ble", help="einmal per BLE pollen (Band -> LXC)")
+    s.add_argument("--tool", default=None, help="BLE-Werkzeug (Standard: band8)")
+
+    s = sub.add_parser("mqtt", help="Tagessummen per MQTT senden")
+    s.add_argument("--host", required=True)
+    s.add_argument("--port", type=int, default=1883)
+    s.add_argument("--user", default=None)
+    s.add_argument("--password", default=None)
+    s.add_argument("--prefix", default="miband")
+    s.add_argument("--interval", type=float, default=300.0)
+    s.add_argument("--discovery", action="store_true", help="HA-Discovery-Topics senden")
+
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     store = Store(a.db)
 
     if a.cmd == "serve":
+        if a.ble_interval > 0:
+            from mibandbridge.ble import run_forever
+            threading.Thread(target=run_forever, kwargs={"interval": a.ble_interval},
+                             daemon=True).start()
         httpd = serve(a.host, a.port, store, a.token)
         print(f"MiBandBridge läuft: http://{a.host}:{a.port}  (DB {a.db})")
         try:
@@ -101,6 +118,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "summary":
         print(json.dumps(store.summary(a.day), indent=2, ensure_ascii=False))
+        return 0
+
+    if a.cmd == "ble":
+        from mibandbridge.ble import poll_once
+        n = poll_once(store, tool=a.tool)
+        print(f"{n} Messwerte per BLE geholt")
+        return 0
+
+    if a.cmd == "mqtt":
+        from mibandbridge.mqtt import Mqtt, publish_once
+        with Mqtt(a.host, a.port, user=a.user, password=a.password) as m:
+            n = publish_once(store, m, prefix=a.prefix, discovery=a.discovery)
+        print(f"{n} MQTT-Topics gesendet")
         return 0
 
     if a.cmd == "metrics":

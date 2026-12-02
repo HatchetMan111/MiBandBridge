@@ -36,9 +36,13 @@ apt-get install -y -qq python3 python3-venv curl ca-certificates >/dev/null
 # --- App ------------------------------------------------------------------
 say "App nach $APP_DIR"
 mkdir -p "$APP_DIR" /var/lib/mibandbridge /etc/mibandbridge
-for f in __init__.py __main__.py store.py adapters.py sync.py server.py; do
+for f in __init__.py __main__.py store.py adapters.py sync.py server.py ble.py mqtt.py; do
   curl -fsSL "$REPO_RAW/mibandbridge/$f" -o "$APP_DIR/$f"
 done
+mkdir -p "$APP_DIR/bin"
+curl -fsSL "$REPO_RAW/bin/miband-ble-poll" -o "$APP_DIR/bin/miband-ble-poll"
+chmod +x "$APP_DIR/bin/miband-ble-poll"
+ln -sf "$APP_DIR/bin/miband-ble-poll" /usr/local/bin/miband-ble-poll
 mkdir -p "$APP_DIR/web"
 curl -fsSL "$REPO_RAW/mibandbridge/web/index.html" -o "$APP_DIR/web/index.html"
 
@@ -54,6 +58,7 @@ cat > /etc/mibandbridge/env <<EOF
 MIBANDBRIDGE_DB=$DB
 MIBANDBRIDGE_TOKEN=$TOKEN
 MIBANDBRIDGE_PORT=$PORT
+MBB_BLE_INTERVAL=${MBB_BLE_INTERVAL:-0}
 EOF
 chmod 600 /etc/mibandbridge/env
 
@@ -68,7 +73,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=/etc/mibandbridge/env
-ExecStart=/usr/bin/python3 $APP_DIR -m mibandbridge serve --host 0.0.0.0 --port $PORT
+ExecStart=/usr/bin/python3 $APP_DIR -m mibandbridge serve --host 0.0.0.0 --port $PORT --ble-interval ${MBB_BLE_INTERVAL:-0}
 Restart=always
 RestartSec=5
 User=root
@@ -91,12 +96,14 @@ cat <<EOF
 
   Nächste Schritte:
    1. Datenquelle wählen (docs/QUELLEN.md):
-        a) Mi-Fitness-Cloud:  Export-Werkzeug installieren, dann
-             curl -H "X-Token: $TOKEN" -X POST http://localhost:$PORT/api/sync
+        a) BLE direkt (kein Cloud-Upload): Adapter per USB durchreichen,
+             Backend 'band8' installieren, MBB_BLE_INTERVAL setzen, neu starten
         b) Home Assistant:    mibandbridge ha --url http://<ha>:8123 --token <HA-TOKEN>
         c) MQTT/Gadgetbridge: POST /api/ingest mit {"steps":..,"heart_rate":..}
-   2. In HA die Automation aus docs/home-assistant.md anlegen
-      (Custom-Event 'mibandbridge_ingest' -> Input-Helper/Sensoren).
+        d) Cloud-Export:      Export-Werkzeug, dann POST /api/sync
+   2. Nach HA: mibandbridge mqtt --host <broker> --discovery
+      (HA-Discovery, keine Automation nötig) - oder Event-Variante aus
+      docs/home-assistant.md
 
   Log: $LOG
 EOF

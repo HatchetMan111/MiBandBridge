@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""BLE-Poll-Werkzeug fuer MiBandBridge.
+
+Der LXC hat einen Bluetooth-Adapter (USB-Passthrough). Dieses Skript haelt
+sich absichtlich duenn: es startet das BLE-Kommando und gibt das JSON aus,
+das der Store erwartet. So bleibt das herstellerspezifische Protokoll
+(AES-CCM/HKDF/cmd 26/27) in einem gepflegten Projekt.
+
+Unterstuetzte Backends (Reihenfolge):
+  1. band8   - Shunamxiao/xiaomi-band8,Unterstuetzt Band 8 (FE95-GATT)
+  2. mibandctl - kirisawa-subaru/miband-mcp
+  3. custom  - eigenes Skript, das dasselbe JSON liefert
+
+Ausgabe:
+  {"device":"AA:BB:CC:DD:EE:FF","model":"...","battery":74,
+   "samples":[{"metric":"steps","value":8123,"ts":"..."}]}
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+# Was das Band liefert -> Metrik-Name der Bridge.
+FIELD_MAP = {
+    "steps": "steps",
+    "distance": "distance",
+    "calories": "calories",
+    "floors": "floors",
+    "heart_rate": "heart_rate",
+    "resting_heart_rate": "resting_heart_rate",
+    "spo2": "spo2",
+    "stress": "stress",
+    "sleep_total": "sleep_total",
+    "sleep_deep": "sleep_deep",
+    "sleep_light": "sleep_light",
+    "sleep_rem": "sleep_rem",
+    "sleep_awake": "sleep_awake",
+    "battery": "battery",
+    "weight": "weight",
+    "body_fat": "body_fat",
+}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def parse_band8(text: str) -> dict:
+    """Liest die Zeilen 'metrics: {...}' oder 'device: ...' aus band8."""
+    out: dict = {"samples": []}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                out.update(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+        elif ":" in line:
+            k, _, v = line.partition(":")
+            k, v = k.strip(), v.strip()
+            if k in ("device", "mac", "model", "battery"):
+                out[k] = v
+    return out
+
+
+def normalize(payload: dict) -> dict:
+    """Auf Bridge-Format bringen: Feldnamen, Zeitstempel, Typen."""
+    samples = []
+    for s in payload.get("samples") or []:
+        raw = s.get("metric") or s.get("name") or ""
+        metric = FIELD_MAP.get(raw)
+        if metric is None and raw in FIELD_MAP.values():
+            metric = raw  # schon ein Bridge-Name
+        if not metric:
+            continue
+        samples.append(
+            {
+                "metric": metric,
+                "value": s.get("value"),
+                "ts": s.get("ts") or s.get("time") or now_iso(),
+            }
+        )
+    battery = payload.get("battery")
+    if battery is not None:
+        # Akku als Sample, damit Bridge und Backend dieselbe Zaehlweise haben.
+        samples.append({"metric": "battery", "value": battery, "ts": now_iso()})
+    out = {
+        "device": payload.get("device") or payload.get("mac") or "mi-band",
+        "model": payload.get("model"),
+        "battery": None,
+        "samples": samples,
+    }
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--tool", default=None, help="Backend (band8, mibandctl, Pfad)")
+    p.add_argument("--json", action="store_true", help="JSON auf stdout ( fuer die Bridge)")
+    p.add_argument("--timeout", type=float, default=30.0)
+    a = p.parse_args(argv)
+
+    tool = a.tool or "band8"
+    if shutil.which(tool) is None and not tool.startswith("/"):
+        print(f"Backend {tool} nicht gefunden", file=sys.stderr)
+        return 2
+    try:
+        proc = subprocess.run([tool, "poll"], capture_output=True, text=True,
+                              timeout=a.timeout)
+    except subprocess.TimeoutExpired:
+        print("Timeout", file=sys.stderr)
+        return 3
+    if proc.returncode != 0:
+        print(proc.stderr.strip() or f"Exit {proc.returncode}", file=sys.stderr)
+        return proc.returncode
+
+    payload = normalize(parse_band8(proc.stdout))
+    if a.json:
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
