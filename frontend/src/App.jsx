@@ -337,6 +337,136 @@ function Einstellungen({ status }) {
   );
 }
 
+
+function Einrichtung({ status, summary, devices, onGoto }) {
+  const metrics = Object.keys(summary).filter((k) => !k.endsWith('__ts'));
+  const mqtt = status.mqtt || {};
+  const steps = [
+    {
+      id: 1,
+      title: 'Mi-Fitness-Konto verbinden',
+      done: !!status.cloud_ready,
+      body: status.cloud_ready
+        ? `Verbunden (Region ${status.cloud_region || 'de'}).`
+        : 'Quellen → Weg 2 → E-Mail + Passwort → Anmelden → Code aus der Mail.',
+      action: !status.cloud_ready && { label: 'Zu Quellen', tab: 'quellen' },
+    },
+    {
+      id: 2,
+      title: 'Daten aus der Cloud holen',
+      done: metrics.length > 0,
+      body: metrics.length > 0
+        ? `${metrics.length} Metriken gespeichert, letzter Sync ${shortTime(status.cloud_last)}.`
+        : 'Nach dem Login läuft der Sync automatisch alle 15 Minuten — oder „Cloud-Sync starten".',
+      action: metrics.length === 0 && { label: 'Zu Quellen', tab: 'quellen' },
+    },
+    {
+      id: 3,
+      title: 'MQTT-Broker eintragen',
+      done: !!mqtt.host,
+      body: mqtt.host
+        ? `${mqtt.host}:${mqtt.port}, Prefix „${mqtt.prefix}"`
+        : 'Quellen → Weg 3 → Broker-Host (z. B. die HA-IP) + Port 1883 → Publisher starten.',
+      action: !mqtt.host && { label: 'Zu Quellen', tab: 'quellen' },
+    },
+    {
+      id: 4,
+      title: 'Publisher läuft',
+      done: !!mqtt.active,
+      body: mqtt.active
+        ? `Aktiv, letztes Publish ${shortTime(mqtt.last_publish) || '–'}.`
+        : 'Startet automatisch, sobald der Broker eingetragen ist. Trägt sich der Dienst nicht, siehe Logs.',
+    },
+    {
+      id: 5,
+      title: 'In Home Assistant prüfen',
+      done: false,
+      body: 'HA → Einstellungen → Geräte & Dienste → MQTT. Dort erscheint das Gerät „Mi Band" mit den Sensoren.',
+      action: { label: 'Sensor-Liste', tab: 'sensorliste' },
+    },
+  ];
+  const doneCount = steps.filter((s) => s.done).length;
+  return (
+    <>
+      <div className="panel">
+        <h3>Einrichtung · {doneCount} von {steps.length} Schritten</h3>
+        <p>
+          Diese Liste zeigt live, was noch fehlt. Klick auf den Knopf springt
+          direkt zum passenden Feld.
+        </p>
+      </div>
+      {steps.map((st) => (
+        <div className="panel" key={st.id} style={{opacity: st.done ? 0.75 : 1}}>
+          <h3>
+            <span className={`badge ${st.done ? 'on' : 'off'}`}>
+              {st.done ? '✓' : st.id}
+            </span>{' '}
+            {st.title}
+          </h3>
+          <p>{st.body}</p>
+          {st.action && (
+            <button className="ghost" onClick={() => onGoto(st.action.tab)}>
+              {st.action.label}
+            </button>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Sensorliste({ status }) {
+  const ents = [
+    ['sensor.miband_steps', 'Schritte (total_increasing)'],
+    ['sensor.miband_distance', 'Distanz in m'],
+    ['sensor.miband_calories', 'Kalorien'],
+    ['sensor.miband_heart_rate', 'Herzfrequenz (letzte Messung)'],
+    ['sensor.miband_resting_heart_rate', 'Ruhepuls'],
+    ['sensor.miband_spo2', 'SpO₂'],
+    ['sensor.miband_stress', 'Stress'],
+    ['sensor.miband_sleep_total', 'Schlaf gesamt (min)'],
+    ['sensor.miband_sleep_deep', 'Tiefschlaf (min)'],
+    ['sensor.miband_sleep_light', 'Leichtschlaf (min)'],
+    ['sensor.miband_sleep_rem', 'REM (min)'],
+    ['sensor.miband_sleep_awake', 'Wach (min)'],
+    ['sensor.miband_battery', 'Akku %'],
+    ['sensor.miband_weight', 'Gewicht'],
+  ];
+  const prefix = (status.mqtt && status.mqtt.prefix) || 'miband';
+  return (
+    <>
+      <div className="panel">
+        <h3>So siehst du die Sensoren in Home Assistant</h3>
+        <p>
+          HA legt sie per Discovery automatisch an. Prüfen:
+          <br />
+          <b>Einstellungen → Geräte &amp; Dienste → MQTT</b> → Gerät „Mi Band".
+          <br />
+          Oder: <b>Entwicklerwerkzeuge → Zustände</b> → Filter <code>{prefix}</code>.
+        </p>
+        <p style={{fontSize:12}}>
+          Fehlt die MQTT-Integration? Einstellungen → Geräte &amp; Dienste →
+          Integration hinzufügen → MQTT → Broker eintragen.
+        </p>
+      </div>
+      <table>
+        <thead><tr><th>Entity-ID</th><th>Bedeutung</th></tr></thead>
+        <tbody>
+          {ents.map(([e, d]) => (
+            <tr key={e}><td className="mono">{e}</td><td>{d}</td></tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="panel" style={{marginTop:14}}>
+        <h3>Wenn nichts ankommt</h3>
+        <p>Topics am Broker prüfen: <code>mosquitto_sub -h &lt;broker&gt; -t '{prefix}/#' -v</code></p>
+        <p>Publisher-Log: <code>journalctl -u mibandbridge-mqtt -n 50</code></p>
+        <p>Broker im LXC erreichbar? <code>nc -zv &lt;broker&gt; 1883</code></p>
+      </div>
+    </>
+  );
+}
+
 /* --------------------------------------------------------------------- App */
 export default function App() {
   const [tab, setTab] = useState('uebersicht');
@@ -487,7 +617,8 @@ export default function App() {
 
   const tabs = [
     ['uebersicht', 'Übersicht'], ['verlauf', 'Verlauf'],
-    ['quellen', 'Quellen'], ['einstellungen', 'Einstellungen'],
+    ['quellen', 'Quellen'], ['einrichtung', 'Einrichtung'],
+    ['einstellungen', 'Einstellungen'],
   ];
   const modeLabel = status.mode === 'ble' ? 'BLE' : status.mode === 'cloud' ? 'Cloud' : status.mode || '–';
 
@@ -519,6 +650,11 @@ export default function App() {
             mqtt={status.mqtt} onMqtt={mqttAct} mqttMsg={mqttMsg}
             onLogin={cloudLogin} onCode={cloudCode} onLogout={cloudLogout} />
         )}
+        {tab === 'einrichtung' && (
+          <Einrichtung status={status} summary={summary} devices={devices}
+                       onGoto={setTab} />
+        )}
+        {tab === 'sensorliste' && <Sensorliste status={status} />}
         {tab === 'einstellungen' && <Einstellungen status={status} />}
       </main>
     </>
