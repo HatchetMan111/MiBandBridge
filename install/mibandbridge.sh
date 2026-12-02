@@ -149,6 +149,9 @@ CONF_DIR=/etc/mibandbridge
 DB_DIR=/var/lib/mibandbridge
 LOG=/var/log/mibandbridge-install.log
 exec > >(tee -a "$LOG") 2>&1
+# raw.githubusercontent.com cacht ~5 min: pro Lauf ein eigener Cache-Buster,
+# sonst zieht ein Update den alten Stand von vor dem Push.
+CB="$(date +%s)"
 trap 'rc=$?; echo; echo "===== FEHLER IM CONTAINER (Exit $rc) ====="; tail -n 40 "$LOG"; exit $rc' ERR
 
 export DEBIAN_FRONTEND=noninteractive
@@ -164,10 +167,10 @@ mkdir -p "$APP_DIR/mibandbridge" "$DB_DIR" "$CONF_DIR"
 # Paket-Ordner: __main__.py macht "from mibandbridge import ...", also muss das
 # Verzeichnis selbst mibandbridge heissen und auf sys.path liegen (WorkingDirectory).
 for f in __init__.py __main__.py store.py adapters.py sync.py server.py ble.py mqtt.py cloud.py; do
-  curl -fsSL "$REPO_RAW/mibandbridge/$f" -o "$APP_DIR/mibandbridge/$f"
+  curl -fsSL "$REPO_RAW/mibandbridge/$f?cb=$CB" -o "$APP_DIR/mibandbridge/$f"
 done
 mkdir -p "$APP_DIR/bin"
-curl -fsSL "$REPO_RAW/bin/miband-ble-poll" -o "$APP_DIR/bin/miband-ble-poll"
+curl -fsSL "$REPO_RAW/bin/miband-ble-poll?cb=$CB" -o "$APP_DIR/bin/miband-ble-poll"
 chmod +x "$APP_DIR/bin/miband-ble-poll"
 ln -sf "$APP_DIR/bin/miband-ble-poll" /usr/local/bin/miband-ble-poll
 
@@ -175,10 +178,10 @@ ln -sf "$APP_DIR/bin/miband-ble-poll" /usr/local/bin/miband-ble-poll
 if [ ! -f "$APP_DIR/mibandbridge/web/index.html" ] || [ "$FORCE" = "1" ]; then
   TMP="$(mktemp -d)"
   cd "$TMP"
-  curl -fsSL "$REPO_RAW/frontend/package.json" -o package.json
+  curl -fsSL "$REPO_RAW/frontend/package.json?cb=$CB" -o package.json
   for f in index.html vite.config.js src/main.jsx src/App.jsx src/style.css; do
     mkdir -p "$(dirname "$f")"
-    curl -fsSL "$REPO_RAW/frontend/$f" -o "$f"
+    curl -fsSL "$REPO_RAW/frontend/$f?cb=$CB" -o "$f"
   done
   npm install --no-audit --no-fund --silent
   ./node_modules/.bin/vite build --outDir "$APP_DIR/mibandbridge/web" --emptyOutDir
