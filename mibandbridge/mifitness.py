@@ -170,8 +170,27 @@ def build_get_params(url: str, data_obj: dict, ssecurity: str) -> tuple[dict, st
 # HTTP-Session (urllib + CookieJar)
 # --------------------------------------------------------------------------
 
+def _location(resp: "_Resp") -> str:
+    """Location-Header robust lesen (auch relativ) - 3xx wird nicht gefolgt."""
+    loc = ""
+    try:
+        loc = resp.headers.get("Location") or resp.headers.get("location") or ""
+    except AttributeError:
+        loc = ""
+    if loc and not loc.startswith("http"):
+        loc = urllib.parse.urljoin(resp.url, loc)
+    return loc
+
+
 def _strip_prefix(text: str) -> str:
     return text.replace("&&&START&&&", "").replace("&&&END&&&", "").strip()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Liefert 3xx als Antwort zurueck, statt ihm zu folgen."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
 
 
 class Http:
@@ -179,8 +198,11 @@ class Http:
 
     def __init__(self, timeout: float = 20.0):
         self.jar = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self.jar))
+        cookie = urllib.request.HTTPCookieProcessor(self.jar)
+        self.opener = urllib.request.build_opener(cookie)
+        # Zweiter Opener, der 302 stehen laesst (fuer die 2FA-Kette: die
+        # Location-Header sind dort die eigentliche Information).
+        self.opener_noredirect = urllib.request.build_opener(cookie, _NoRedirect())
         self.timeout = timeout
         self.headers = {
             "User-Agent": _UA.format(a=os.urandom(16).hex(), b=os.urandom(16).hex()),
@@ -218,8 +240,9 @@ class Http:
         if extra_headers:
             headers.update(extra_headers)
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        opener = self.opener if follow else self.opener_noredirect
         try:
-            with self.opener.open(req, timeout=self.timeout) as r:
+            with opener.open(req, timeout=self.timeout) as r:
                 text = r.read().decode("utf-8", "replace")
                 return _Resp(r.status, r.headers, text, r.geturl())
         except urllib.error.HTTPError as e:
@@ -426,8 +449,9 @@ class Login:
         if not finish:
             r0 = self.http.request(
                 "GET", f"{ACCOUNT}/identity/result/check",
-                params={"sid": "miothealth", "context": self.context, "_locale": "de_DE"})
-            finish = r0.headers.get("Location", "") if r0.status in (301, 302) else ""
+                params={"sid": "miothealth", "context": self.context, "_locale": "de_DE"},
+                follow=False)
+            finish = _location(r0)
         if not finish:
             raise CloudAuthError(
                 f"E-Mail-Code nicht akzeptiert (code={j.get('code')}, "
@@ -435,15 +459,20 @@ class Login:
 
         end_url = finish
         if "identity/result/check" in finish:
-            r1 = self.http.request("GET", finish)
-            end_url = r1.headers.get("Location", "") or ""
+            r1 = self.http.request("GET", finish, follow=False)
+            end_url = _location(r1)
+            log.info("2FA result/check: HTTP %s -> %s", r1.status,
+                     (end_url or "<kein Location>")[:120])
         if not end_url:
             raise CloudAuthError(
-                f"Auth2/end-URL fehlt in der 2FA-Kette (finish={finish[:120]})")
+                "Auth2/end-URL fehlt in der 2FA-Kette.\n"
+                f"  finish: {finish[:200]}\n"
+                "  Der Code war gueltig, aber Xiaomi hat keinen Redirect geliefert. "
+                "Meist hilft: Anmeldung neu starten (Code erneut senden).")
 
-        r2 = self.http.request("GET", end_url)
+        r2 = self.http.request("GET", end_url, follow=False)
         if r2.status == 200 and "Tips" in r2.text[:2000]:
-            r2 = self.http.request("GET", end_url)
+            r2 = self.http.request("GET", end_url, follow=False)
         ext = r2.headers.get("extension-pragma") or ""
         ssecurity = ""
         if ext:
@@ -455,7 +484,7 @@ class Login:
         log.info("2FA Auth2/end: HTTP %s extension-pragma=%s Location=%s",
                  r2.status, "ja" if ext else "nein",
                  "ja" if r2.headers.get("Location") else "nein")
-        sts_url = r2.headers.get("Location") or ""
+        sts_url = _location(r2)
         if not sts_url and r2.text:
             idx = r2.text.find("https://sts")
             if idx != -1:

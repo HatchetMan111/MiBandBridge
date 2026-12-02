@@ -128,6 +128,55 @@ class HttpTest(unittest.TestCase):
             self.assertIn(b"MiBandBridge", r.read())
 
 
+class RedirectTest(unittest.TestCase):
+    """Die 2FA-Kette braucht den Location-Header: 302 darf nicht gefolgt werden."""
+
+    @classmethod
+    def setUpClass(cls):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/a"):
+                    self.send_response(302)
+                    self.send_header("Location", "/b")
+                    self.end_headers()
+                else:
+                    body = b'{"ok": true}'
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def test_follow_false_keeps_location(self):
+        from mibandbridge.mifitness import Http, _location
+
+        h = Http(timeout=5)
+        r = h.request("GET", f"http://127.0.0.1:{self.port}/a", follow=False)
+        self.assertEqual(r.status, 302)
+        self.assertEqual(_location(r), f"http://127.0.0.1:{self.port}/b")
+
+    def test_follow_true_reaches_body(self):
+        from mibandbridge.mifitness import Http
+
+        h = Http(timeout=5)
+        r = h.request("GET", f"http://127.0.0.1:{self.port}/a")
+        self.assertEqual(r.status, 200)
+        self.assertIn("ok", r.text)
+
+
 class MqttTest(unittest.TestCase):
     """MQTT-Publisher gegen einen Fake-Broker (Nachbau von MQTT 3.1.1)."""
 
@@ -324,6 +373,55 @@ class CloudTest(unittest.TestCase):
         st = login_state()
         self.assertIn("stage", st)
         self.assertFalse(st["needs_code"])
+
+
+class RedirectTest(unittest.TestCase):
+    """Die 2FA-Kette braucht den Location-Header: 302 darf nicht gefolgt werden."""
+
+    @classmethod
+    def setUpClass(cls):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/a"):
+                    self.send_response(302)
+                    self.send_header("Location", "/b")
+                    self.end_headers()
+                else:
+                    body = b'{"ok": true}'
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def test_follow_false_keeps_location(self):
+        from mibandbridge.mifitness import Http, _location
+
+        h = Http(timeout=5)
+        r = h.request("GET", f"http://127.0.0.1:{self.port}/a", follow=False)
+        self.assertEqual(r.status, 302)
+        self.assertEqual(_location(r), f"http://127.0.0.1:{self.port}/b")
+
+    def test_follow_true_reaches_body(self):
+        from mibandbridge.mifitness import Http
+
+        h = Http(timeout=5)
+        r = h.request("GET", f"http://127.0.0.1:{self.port}/a")
+        self.assertEqual(r.status, 200)
+        self.assertIn("ok", r.text)
 
 
 class MqttTest(unittest.TestCase):
