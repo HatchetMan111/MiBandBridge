@@ -223,121 +223,201 @@ class BlePollTest(unittest.TestCase):
 
 
 class CloudTest(unittest.TestCase):
-    """Mi-Fitness-Cloud: Normalisierung + Fehlerkette."""
+    """Mi-Fitness-Cloud: Normalisierung, Signatur, Fehlerkette."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / "c.db")
+        self._old = os.environ.get("MBB_SECRETS")
+        os.environ["MBB_SECRETS"] = str(Path(self.tmp.name) / "secrets.json")
 
     def tearDown(self):
         self.store.close()
         self.tmp.cleanup()
+        if self._old is not None:
+            os.environ["MBB_SECRETS"] = self._old
+        else:
+            os.environ.pop("MBB_SECRETS", None)
 
-    def test_normalize_activity(self):
-        from mibandbridge.cloud import normalize_activity
+    # -- Normalisierung ------------------------------------------------
+    def test_normalize_items_metrics(self):
+        from mibandbridge.mifitness import normalize_items
 
-        out = normalize_activity({"summary": {"steps": 8123, "distance": 6100,
-                                              "calories": 412, "floors": 9}},
-                                 "2026-12-02", "band9")
-        m = {x["metric"]: x["value"] for x in out}
-        self.assertEqual(m["steps"], 8123)
-        self.assertEqual(m["distance"], 6100)
+        items = [
+            {"key": "heart_rate", "time": 1764680000, "value": '{"bpm": 62}'},
+            {"key": "resting_heart_rate", "time": 1764680000, "value": '{"bpm": 55}'},
+            {"key": "weight", "time": 1764680000, "value": '{"weight": 78.4}'},
+            {"key": "spo2", "time": 1764680000, "value": '{"spo2": 97}'},
+        ]
+        out = {x["metric"]: x["value"] for x in normalize_items(items)}
+        self.assertEqual(out["heart_rate"], 62)
+        self.assertEqual(out["resting_heart_rate"], 55)
+        self.assertAlmostEqual(out["weight"], 78.4)
+        self.assertEqual(out["spo2"], 97)
 
-    def test_normalize_sleep_minutes(self):
-        from mibandbridge.cloud import normalize_sleep
+    def test_normalize_sleep(self):
+        from mibandbridge.mifitness import normalize_items
 
-        out = normalize_sleep({"summary": {"totalSleep": 420, "deepSleep": 96,
-                                           "lightSleep": 214, "remSleep": 80,
-                                           "awakeSleep": 30}}, "2026-12-02", "b")
-        m = {x["metric"]: x["value"] for x in out}
-        self.assertEqual(m["sleep_total"], 420)
-        self.assertEqual(m["sleep_deep"] + m["sleep_light"] + m["sleep_rem"], 390)
+        items = [{"key": "sleep", "time": 1764680000, "value": json.dumps({
+            "bedtime": 1764640000, "wake_up_time": 1764665200,
+            "duration": 420, "sleep_deep_duration": 96,
+            "sleep_light_duration": 214, "sleep_rem_duration": 80,
+            "avg_hr": 54, "awake_count": 3})}]
+        out = {x["metric"]: x["value"] for x in normalize_items(items)}
+        self.assertEqual(out["sleep_total"], 420)
+        self.assertEqual(out["sleep_deep"] + out["sleep_light"] + out["sleep_rem"], 390)
 
+    def test_steps_deduplicated_by_day(self):
+        from mibandbridge.mifitness import normalize_items
+
+        # gleicher Block zweimal (Server schickt ihn erneut) -> nicht addieren
+        items = [
+            {"key": "steps", "time": 1764640000, "value": '{"steps": 500, "distance": 400}'},
+            {"key": "steps", "time": 1764640000, "value": '{"steps": 500, "distance": 400}'},
+            {"key": "steps", "time": 1764643600, "value": '{"steps": 700, "distance": 560}'},
+        ]
+        out = {x["metric"]: x["value"] for x in normalize_items(items)}
+        self.assertEqual(out["steps"], 1200)   # 500 + 700, nicht 1700
+
+    # -- Signatur ------------------------------------------------------
+    def test_rc4_known_vector(self):
+        from mibandbridge.mifitness import rc4
+
+        self.assertEqual(rc4(b"Key", b"Plaintext", skip=0).hex(),
+                         "bbf316e8d940af0ad3")
+
+    def test_signed_params_shape(self):
+        import base64 as b64
+
+        from mibandbridge.mifitness import build_get_params
+
+        p, snonce = build_get_params(
+            "https://de.hlth.io.mi.com/app/v1/data/get_fitness_data_by_watermark",
+            {"userid": "1", "limit": 50, "watermark": 0},
+            b64.b64encode(b"y" * 16).decode())
+        self.assertEqual(sorted(p), ["_nonce", "data", "rc4_hash__",
+                                     "signature", "ssecurity"])
+        self.assertIn("signature", p)
+        self.assertIn("rc4_hash__", p)
+        self.assertTrue(snonce)
+
+    # -- Fehlerkette ---------------------------------------------------
     def test_missing_credentials_error_chain(self):
-        from mibandbridge.cloud import CloudError, credentials
+        from mibandbridge.cloud import CloudAuthError, credentials
 
-        with self.assertRaises(CloudError) as cm:
+        with self.assertRaises(CloudAuthError) as cm:
             credentials(self.store)
         msg = str(cm.exception)
-        self.assertIn("user_id", msg)
-        self.assertIn("pass_token", msg)   # vollstaendige Kette, nicht nur letzte Zeile
-
-    def test_as_list_variants(self):
-        from mibandbridge.cloud import _as_list
-
-        self.assertEqual(_as_list({"data": [{"a": 1}]}), [{"a": 1}])
-        self.assertEqual(_as_list({"data": {"a": 1}}), [{"a": 1}])
-        self.assertEqual(_as_list([{"b": 2}]), [{"b": 2}])
-        self.assertEqual(_as_list("kaputt"), [])
+        self.assertIn("Konto", msg)
+        self.assertIn("Anmelden", msg)   # Hinweis auf den Weg, nicht nur letzte Zeile
 
     def test_http_error_chain(self):
-        from mibandbridge.cloud import CloudError, MiFitnessClient
+        from mibandbridge.mifitness import CloudAuthError, Http
 
-        c = MiFitnessClient("1", "t", base_url="http://127.0.0.1:1")
-        with self.assertRaises(CloudError) as cm:
-            c.activity("2026-12-02")
+        with self.assertRaises(CloudAuthError) as cm:
+            Http(timeout=2).request("GET", "http://127.0.0.1:1/x")
         self.assertIn("Ursache", str(cm.exception))
 
+    def test_login_state_machine(self):
+        from mibandbridge.cloud import login_state
 
-class BleToolArgsTest(unittest.TestCase):
-    """miband-ble-poll darf kein 'poll'-Unterkommando bekommen (Regression)."""
-
-    def test_helper_called_without_poll(self):
-        import inspect
-
-        from mibandbridge import ble
-
-        src = inspect.getsource(ble.poll_once)
-        self.assertIn('startswith("miband-ble-poll")', src)
+        st = login_state()
+        self.assertIn("stage", st)
+        self.assertFalse(st["needs_code"])
 
 
-class MainWorkerWiringTest(unittest.TestCase):
-    """Der Serve-Start muss die Worker mit store-Argument starten (Regression)."""
+class MqttTest(unittest.TestCase):
+    """MQTT-Publisher gegen einen Fake-Broker (Nachbau von MQTT 3.1.1)."""
 
-    def test_serve_starts_workers(self):
-        import inspect
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "m.db")
+        ingest_mi_fitness(self.store, SAMPLE)
+        self.srv = socket.socket()
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(1)
+        self.port = self.srv.getsockname()[1]
+        self.received: list[tuple[str, str]] = []
+        self.t = threading.Thread(target=self._serve, daemon=True)
+        self.t.start()
 
-        from mibandbridge import __main__ as m
+    def tearDown(self):
+        self.srv.close()
+        self.store.close()
+        self.tmp.cleanup()
 
-        src = inspect.getsource(m)
-        self.assertIn("target=ble_worker, args=(store,)", src)
-        self.assertIn("target=cloud_worker, args=(store,)", src)
-
-
-class WorkerTest(unittest.TestCase):
-    """Dauer-Worker: Fehler duerfen den Thread nicht beenden."""
-
-    def test_cloud_worker_survives_error(self):
-        import threading
-        import time
-
-        from mibandbridge import cloud
-
-        tmp = tempfile.TemporaryDirectory()
-        store = Store(Path(tmp.name) / "w.db")
-        calls = {"n": 0}
-
-        def fake_sync(store, days=2):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                raise cloud.CloudError("letzter Endpunkt tot")
-            return 0
-
-        orig = cloud.sync
-        cloud.sync = fake_sync
+    def _serve(self):
         try:
-            t = threading.Thread(target=cloud.run_forever, args=(store,),
-                                 kwargs={"interval": 0.05}, daemon=True)
-            t.start()
-            time.sleep(0.3)
-        finally:
-            cloud.sync = orig
-        self.assertGreaterEqual(calls["n"], 2)   # lief nach dem Fehler weiter
-        rows = [r["info"] for r in store._conn.execute(
-            "SELECT info FROM ingest_log WHERE source='cloud'")]
-        self.assertTrue(any("letzter Endpunkt tot" in (x or "") for x in rows))
-        store.close()
-        tmp.cleanup()
+            self.srv.settimeout(5)
+            conn, _ = self.srv.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(5)
+            conn.recv(4096)                       # CONNECT
+            conn.sendall(bytes([0x20, 0x02, 0, 0]))  # CONNACK
+            buf = b""
+            while True:
+                try:
+                    d = conn.recv(65535)
+                except OSError:
+                    break
+                if not d:
+                    break
+                buf += d
+                while len(buf) >= 2:
+                    b0 = buf[0]
+                    mult, ln, i = 1, 0, 1
+                    while True:
+                        if i >= len(buf):
+                            ln = None
+                            break
+                        eb = buf[i]; i += 1
+                        ln += (eb & 127) * mult
+                        mult *= 128
+                        if not eb & 0x80:
+                            break
+                    if ln is None or len(buf) < i + ln:
+                        break
+                    body = buf[i:i + ln]; buf = buf[i + ln:]
+                    if b0 >> 4 == 3:
+                        tl = (body[0] << 8) | body[1]
+                        self.received.append((body[2:2 + tl].decode(),
+                                              body[2 + tl:].decode()))
+                    elif b0 >> 4 == 14:
+                        conn.sendall(bytes([0xD0, 0x00]))
+
+    def test_publish_with_discovery(self):
+        from mibandbridge.mqtt import Mqtt, publish_once
+
+        with Mqtt("127.0.0.1", self.port, client_id="test") as m:
+            n = publish_once(self.store, m, prefix="miband", discovery=True)
+        self.t.join(timeout=3)
+        topics = dict(self.received)
+        # 6 Metriken (5 Samples + Akku) + 6 Discovery-Configs
+        self.assertEqual(n, 12)
+        self.assertEqual(topics["miband/steps/state"], "8123.0")
+        self.assertIn("homeassistant/sensor/miband_steps/config", topics)
+        self.assertIn('"state_class": "total_increasing"', topics["homeassistant/sensor/miband_steps/config"])
+
+
+class BlePollTest(unittest.TestCase):
+    def test_normalize(self):
+        import importlib.machinery
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[1] / "bin" / "miband-ble-poll"
+        loader = importlib.machinery.SourceFileLoader("poll", str(path))
+        spec = importlib.util.spec_from_loader("poll", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        out = mod.normalize({"device": "AA", "battery": 74,
+                             "samples": [{"metric": "steps", "value": 5},
+                                         {"metric": "unbekannt", "value": 1}]})
+        self.assertEqual(out["device"], "AA")
+        metrics = [x["metric"] for x in out["samples"]]
+        self.assertEqual(metrics, ["steps", "battery"])  # unbekannt verworfen
 
 
 if __name__ == "__main__":

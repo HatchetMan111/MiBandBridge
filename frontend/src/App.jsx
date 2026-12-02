@@ -151,10 +151,12 @@ function Verlauf({ metrics, onPick, picked, series }) {
   );
 }
 
-function Quellen({ status, onSync, onBle, busy, msg, secrets, onSaveSecrets,
-                    mqtt, onMqtt, mqttMsg }) {
-  const [userId, setUserId] = useState(secrets.user_id || '');
+function Quellen({ status, onSync, onBle, busy, msg, mqtt, onMqtt, mqttMsg,
+                    onLogin, onCode, onLogout }) {
+  const [userId, setUserId] = useState((status.cloud_login && status.cloud_login.username) || '');
   const [token, setToken] = useState('');
+  const [code, setCode] = useState('');
+  const login = status.cloud_login || {};
   const [host, setHost] = useState((mqtt && mqtt.host) || '');
   const [port, setPort] = useState((mqtt && mqtt.port) || 1883);
   const [prefix, setPrefix] = useState((mqtt && mqtt.prefix) || 'miband');
@@ -186,29 +188,58 @@ function Quellen({ status, onSync, onBle, busy, msg, secrets, onSaveSecrets,
           Die App lädt die Daten in die Mi-Cloud; die Bridge holt sie von dort ab.
           Es wird nichts hochgeladen — nur gelesen.
         </p>
-        <p style={{fontSize: 12.5}}>
-          <b>Woher kommen die Werte?</b> Auf{' '}
-          <code>account.xiaomi.com</code> mit demselben Konto wie Mi Fitness anmelden,
-          dann in den Entwicklertools die Cookies <code>userId</code> und{' '}
-          <code>passToken</code> kopieren. Schritt für Schritt in{' '}
-          <a href="https://github.com/HatchetMan111/MiBandBridge/blob/main/docs/TOKEN.md"
-             target="_blank" rel="noreferrer" style={{color:'var(--lime)'}}>docs/TOKEN.md</a>.
-        </p>
         <p>
-          Status: <span className={`badge ${status.cloud_ready ? 'on' : 'off'}`}>
-            {status.cloud_ready ? 'Credentials vorhanden' : 'Credentials fehlen'}
+          Status:{' '}
+          <span className={`badge ${status.cloud_ready ? 'on' : 'off'}`}>
+            {status.cloud_ready ? 'Konto verbunden' : 'nicht verbunden'}
           </span>{' '}
-          {status.cloud_last ? `· letzter Sync ${shortTime(status.cloud_last)}` : ''}
+          <span className="mono">{status.cloud_region || 'de'}</span>
+          {status.cloud_last ? ` · letzter Sync ${shortTime(status.cloud_last)}` : ''}
         </p>
-        <label>User ID</label>
-        <input value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="1234567890" />
-        <label>Pass Token</label>
-        <input value={token} onChange={(e) => setToken(e.target.value)} placeholder="aus der Mi-Fitness-App" type="password" />
-        <div className="row" style={{ marginTop: 12 }}>
-          <button className="ghost" onClick={() => onSaveSecrets({ user_id: userId, pass_token: token })}>
-            Credentials speichern
+
+        {login && login.needs_code ? (
+          <div style={{borderTop: '1px solid var(--line)', paddingTop: 10, marginTop: 10}}>
+            <p><b>Code aus der E-Mail eingeben</b> ({login.username})</p>
+            <label>2FA-Code</label>
+            <input value={code} onChange={(e) => setCode(e.target.value)}
+                   placeholder="123456" inputMode="numeric" />
+            <div className="row" style={{marginTop: 10}}>
+              <button className="act" disabled={busy} onClick={() => onCode(code)}>
+                Code bestätigen
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div style={{borderTop: '1px solid var(--line)', paddingTop: 10, marginTop: 10}}>
+            <p><b>Anmelden mit Xiaomi-Konto</b> (2FA-Code kommt per E-Mail)</p>
+            <label>E-Mail oder Telefon</label>
+            <input value={userId} onChange={(e) => setUserId(e.target.value)}
+                   placeholder="name@example.com" autoComplete="username" />
+            <label>Passwort</label>
+            <input value={token} onChange={(e) => setToken(e.target.value)}
+                   type="password" autoComplete="current-password" />
+            <div className="row" style={{marginTop: 12}}>
+              <button className="act" disabled={busy}
+                      onClick={() => onLogin(userId, token)}>
+                Anmelden
+              </button>
+              {status.cloud_ready && (
+                <button className="ghost" disabled={busy} onClick={() => onLogout()}>
+                  Abmelden
+                </button>
+              )}
+            </div>
+            <p style={{fontSize: 12}}>
+              Alternativ ohne Konto-Login: <code>user_id</code> + <code>passToken</code>{' '}
+              direkt eintragen — Anleitung in docs/TOKEN.md.
+            </p>
+          </div>
+        )}
+
+        <div className="row" style={{marginTop: 10}}>
+          <button className="ghost" disabled={busy} onClick={onSync}>
+            {busy ? '…' : 'Cloud-Sync starten'}
           </button>
-          <button className="act" onClick={onSync} disabled={busy}>{busy ? '…' : 'Cloud-Sync starten'}</button>
         </div>
       </div>
 
@@ -376,6 +407,56 @@ export default function App() {
     }
   };
 
+  const cloudLogin = async (username, password) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api('/api/cloud/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      const st = r.login || {};
+      flash(st.needs_code ? '2FA-Code per E-Mail verschickt' : 'Angemeldet');
+      await load();
+    } catch (e) {
+      flash(`Anmeldung fehlgeschlagen: ${e.message}`, 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cloudCode = async (code) => {
+    setBusy(true);
+    try {
+      await api('/api/cloud/code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      flash('Angemeldet');
+      await load();
+      act('/api/sync/cloud', {}, 'Cloud-Sync');
+    } catch (e) {
+      flash(`Code abgelehnt: ${e.message}`, 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cloudLogout = async () => {
+    setBusy(true);
+    try {
+      await api('/api/cloud/logout', { method: 'POST' });
+      flash('Abgemeldet');
+      await load();
+    } catch (e) {
+      flash(`Abmelden fehlgeschlagen: ${e.message}`, 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const saveSecrets = async (data) => {
     setBusy(true);
     try {
@@ -424,8 +505,8 @@ export default function App() {
           <Quellen status={status} busy={busy} msg={msg}
             onSync={() => act('/api/sync/cloud', {}, 'Cloud-Sync')}
             onBle={() => act('/api/sync/ble', {}, 'BLE-Poll')}
-            secrets={status.secrets || {}} onSaveSecrets={saveSecrets}
-            mqtt={status.mqtt} onMqtt={mqttAct} mqttMsg={mqttMsg} />
+            mqtt={status.mqtt} onMqtt={mqttAct} mqttMsg={mqttMsg}
+            onLogin={cloudLogin} onCode={cloudCode} onLogout={cloudLogout} />
         )}
         {tab === 'einstellungen' && <Einstellungen status={status} />}
       </main>

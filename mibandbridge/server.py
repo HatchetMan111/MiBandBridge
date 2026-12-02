@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .adapters import ingest_flat, ingest_mi_fitness
+from .cloud import login_state
 from .store import Store, utcnow
 
 log = logging.getLogger("mibandbridge.server")
@@ -138,6 +139,15 @@ class Handler(BaseHTTPRequestHandler):
                 log.exception("BLE-Poll fehlgeschlagen")
                 return self._json({"ok": False, "error": str(e)}, HTTPStatus.BAD_GATEWAY)
             return self._json({"ok": True, "ingested": n})
+        if u.path == "/api/cloud/login":
+            return self._cloud_login(body)
+        if u.path == "/api/cloud/code":
+            return self._cloud_code(body)
+        if u.path == "/api/cloud/logout":
+            from .cloud import logout
+
+            logout()
+            return self._json({"ok": True})
         if u.path == "/api/mqtt":
             return self._mqtt_control(body)
         if u.path == "/api/secrets":
@@ -156,6 +166,36 @@ class Handler(BaseHTTPRequestHandler):
                 self.store.set_config("cloud_user_id", data["user_id"])
             return self._json({"ok": True})
         return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def _cloud_login(self, body: dict) -> None:
+        from .cloud import CloudAuthError, start_login
+
+        user = (body.get("username") or "").strip()
+        pw = body.get("password") or ""
+        if not user or not pw:
+            return self._json({"ok": False, "error": "E-Mail und Passwort noetig"},
+                              HTTPStatus.BAD_REQUEST)
+        try:
+            st = start_login(self.store, user, pw, captcha=body.get("captcha"))
+        except (CloudAuthError, OSError) as e:
+            log.warning("Login fehlgeschlagen: %s", e)
+            return self._json({"ok": False, "error": str(e)},
+                              HTTPStatus.BAD_GATEWAY)
+        return self._json({"ok": True, "login": st})
+
+    def _cloud_code(self, body: dict) -> None:
+        from .cloud import CloudAuthError, submit_code
+
+        code = (body.get("code") or "").strip()
+        if not code:
+            return self._json({"ok": False, "error": "Code fehlt"},
+                              HTTPStatus.BAD_REQUEST)
+        try:
+            st = submit_code(self.store, code)
+        except CloudAuthError as e:
+            return self._json({"ok": False, "error": str(e)},
+                              HTTPStatus.BAD_GATEWAY)
+        return self._json({"ok": True, "login": st})
 
     def _mqtt_control(self, body: dict) -> None:
         """MQTT konfigurieren und den Publisher-Dienst starten/stoppen."""
@@ -222,8 +262,12 @@ class Handler(BaseHTTPRequestHandler):
             "ble_tool": ble_tool if shutil.which(ble_tool) else None,
             "ble_ready": bool(shutil.which(ble_tool)),
             "ble_last": self.store.get_config("last_ble_poll"),
-            "cloud_ready": bool(secrets.get("user_id") and secrets.get("pass_token")),
+            "cloud_ready": bool(secrets.get("user_id")
+                                and (secrets.get("service_token") or secrets.get("pass_token"))),
             "cloud_last": self.store.get_config("last_cloud_sync"),
+            "cloud_region": secrets.get("region") or self.store.get_config("cloud_region") or "de",
+            "cloud_login": login_state(),
+            "cloud_has_password": False,
             "secrets": {"user_id": secrets.get("user_id", "")},
             "log": log_rows,
         }

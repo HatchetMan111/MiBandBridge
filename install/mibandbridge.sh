@@ -178,7 +178,7 @@ fi
 mkdir -p "$APP_DIR/mibandbridge" "$DB_DIR" "$CONF_DIR"
 # Paket-Ordner: __main__.py macht "from mibandbridge import ...", also muss das
 # Verzeichnis selbst mibandbridge heissen und auf sys.path liegen (WorkingDirectory).
-for f in __init__.py __main__.py store.py adapters.py sync.py server.py ble.py mqtt.py cloud.py; do
+for f in __init__.py __main__.py store.py adapters.py sync.py server.py ble.py mqtt.py cloud.py mifitness.py; do
   curl -fsSL "$REPO_RAW/mibandbridge/$f?cb=$CB" -o "$APP_DIR/mibandbridge/$f"
 done
 mkdir -p "$APP_DIR/bin"
