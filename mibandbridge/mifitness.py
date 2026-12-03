@@ -71,6 +71,7 @@ KEY_ALIASES = {
     "single_spo2": KEY_SPO2,
     "vitality": KEY_VITALITY,
     "valid_stand": KEY_VALID_STAND,
+    "abnormal_heart_rate": KEY_HEART_RATE,
 }
 
 # Ein Startpunkt ~30 Tage vor 2026-05-30; Xiaomi-Watermarks sind global
