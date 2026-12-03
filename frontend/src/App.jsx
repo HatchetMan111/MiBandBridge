@@ -105,6 +105,7 @@ function Donut({ segments, size = 120 }) {
 function fmtTick(ts, span) {
   const d = new Date(ts);
   if (isNaN(d)) return '';
+  // Bei Zeiträumen über 3 Tagen Datum, sonst Uhrzeit.
   if (span > 3 * 86400) return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
   return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 }
@@ -152,7 +153,7 @@ function TimeChart({ data, unit, height = 240, color = 'var(--lime)' }) {
         <button className="ghost" style={{ padding: '3px 9px', fontSize: 12 }} onClick={() => doZoom(2)}>− Zoom</button>
         {zoom && <button className="ghost" style={{ padding: '3px 9px', fontSize: 12 }} onClick={() => setZoom(null)}>Reset</button>}
         <span className="dim" style={{ fontSize: 12 }}>
-          {view.length} Punkte · {fmtTick(view[0].ts, tspan)} – {fmtTick(view[view.length - 1].ts, tspan)}
+          {view.length} Punkte · {shortTime(view[0].ts)} – {shortTime(view[view.length - 1].ts)}
         </span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height }}
@@ -686,7 +687,7 @@ export default function App() {
   const [status, setStatus] = useState({});
   const [seriesMap, setSeriesMap] = useState({});
   const [ranges, setRanges] = useState({});
-  const [agg, setAgg] = useState('day');
+  const [agg, setAgg] = useState('hour');
   const [detail, setDetail] = useState([]);
   const [picked, setPicked] = useState('');
   const [loading, setLoading] = useState(true);
