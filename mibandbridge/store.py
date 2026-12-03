@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -73,6 +74,17 @@ UNITS = {
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def local_tz():
+    """Bridge-Zeitzone (MBB_TZ, Default Europe/Berlin)."""
+    from zoneinfo import ZoneInfo
+
+    name = os.environ.get("MBB_TZ", "Europe/Berlin")
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001
+        return timezone.utc
 
 
 def normalize_ts(value: str | int | float | None) -> str:
@@ -294,7 +306,7 @@ class Store:
             if not vals:
                 continue
             if agg == "day":
-                ts = f"{key}T23:59:00+00:00"
+                ts = f"{key}T12:00:00+00:00"   # Mittag UTC = lokal derselbe Tag
             elif agg == "hour":
                 ts = f"{key}:00:00+00:00"
             else:
@@ -331,22 +343,26 @@ class Store:
     def summary(self, day: str | None = None) -> dict[str, Any]:
         """Tageswerte: Summe fuer Zaehler, letzter Wert fuer Momentanwerte."""
         now = datetime.now(timezone.utc)
-        date = day or now.date().isoformat()
+        tz = local_tz()
+        date = day or now.astimezone(tz).date().isoformat()
         try:
-            first = datetime.fromisoformat(date).replace(tzinfo=timezone.utc)
+            # day = lokaler Kalendertag -> UTC-Fenster [00:00, 24:00) lokal
+            first_local = datetime.fromisoformat(date).replace(tzinfo=tz)
+            first = first_local.astimezone(timezone.utc)
+            last = (first_local + timedelta(days=1)).astimezone(timezone.utc)
         except ValueError:
-            first = now
+            first, last = now, now
         # Immer den vollen Tag betrachten (auch ohne day-Argument), sonst
         # fallen Samples von "vorhin" raus, wenn der UTC-Tag schon gewechselt hat.
-        last = first.replace(hour=23, minute=59, second=59)
-        lo, hi = first.isoformat(timespec="seconds"), last.isoformat(timespec="seconds")
+        lo = first.isoformat(timespec="seconds")
+        hi = last.isoformat(timespec="seconds")   # exklusiv: < hi
         additive = {"steps", "distance", "calories", "floors", "sleep_total", "sleep_deep",
                     "sleep_light", "sleep_rem", "sleep_awake", "active_minutes"}
         out: dict[str, Any] = {}
         with self._lock:
             for metric in self.metrics():
                 rows = self._conn.execute(
-                    "SELECT value, ts FROM samples WHERE metric=? AND ts >= ? AND ts <= ? ORDER BY ts ASC",
+                    "SELECT value, ts FROM samples WHERE metric=? AND ts >= ? AND ts < ? ORDER BY ts ASC",
                     (metric, lo, hi),
                 ).fetchall()
                 if not rows:

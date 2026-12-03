@@ -739,11 +739,13 @@ export default function App() {
   useEffect(() => {
     if (!picked) { setDetail([]); return; }
     let cancel = false;
-    const want = agg === 'day' ? 'hour' : agg;   // 1 Punkt = kein Chart
-    api(`/api/series?metric=${encodeURIComponent(picked)}&agg=${want}&limit=400`)
+    api(`/api/series?metric=${encodeURIComponent(picked)}&agg=${agg}&limit=400`)
       .then((rows) => {
-        if (cancel || rows.length > 1) { if (!cancel) setDetail(rows); return; }
-        return api(`/api/series?metric=${encodeURIComponent(picked)}&agg=hour&limit=400`)
+        if (cancel) return;
+        if (rows.length > 1) { setDetail(rows); return; }
+        // 1 Punkt = kein Chart -> feinkörniger aggregieren
+        const finer = agg === 'week' ? 'day' : 'hour';
+        return api(`/api/series?metric=${encodeURIComponent(picked)}&agg=${finer}&limit=400`)
           .then((r2) => { if (!cancel) setDetail(r2); });
       })
       .catch(() => { if (!cancel) setDetail([]); });

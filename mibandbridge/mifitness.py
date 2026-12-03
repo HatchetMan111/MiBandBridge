@@ -737,9 +737,11 @@ def normalize_items(items: list[dict]) -> list[dict]:
     for day, agg in by_day.items():
         for metric in ("steps", "distance", "calories"):
             if agg[metric]:
-                out[(metric, f"{day}T23:59:00+00:00")] = {
+                # Mittag UTC statt 23:59 UTC: der lokale Kalendertag bleibt
+                # in +-12 h Zeitzonen derselbe (war sonst ein Tag zu spaet).
+                out[(metric, f"{day}T12:00:00+00:00")] = {
                     "metric": metric,
                     "value": round(agg[metric], 2),
-                    "ts": f"{day}T23:59:00+00:00",
+                    "ts": f"{day}T12:00:00+00:00",
                 }
     return list(out.values())

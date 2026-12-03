@@ -327,6 +327,46 @@ class AggTest(unittest.TestCase):
         self.assertTrue(r["heart_rate"]["first"].startswith("2026-12-02T00"))
 
 
+class TzTest(unittest.TestCase):
+    """Zeitzonen: Steps auf 12:00 UTC, summary() rechnet in lokalen Tagen."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._old = os.environ.get("MBB_TZ")
+        os.environ["MBB_TZ"] = "Europe/Berlin"
+        self.store = Store(Path(self.tmp.name) / "tz.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+        if self._old is not None:
+            os.environ["MBB_TZ"] = self._old
+        else:
+            os.environ.pop("MBB_TZ", None)
+
+    def test_steps_noon_utc(self):
+        from mibandbridge.mifitness import normalize_items
+
+        items = [{"key": "steps", "time": 1764640000, "value": '{"steps": 500}'}]
+        ts = normalize_items(items)[0]["ts"]
+        # 1764640000 = 2025-12-02T00:26:40Z -> Bucket 2025-12-02T12:00Z
+        self.assertTrue(ts.endswith("T12:00:00+00:00"), ts)
+
+    def test_summary_local_day(self):
+        # 2026-12-02T23:30Z = 2026-12-03 00:30 Berlin -> gehoert zu 03.12.
+        self.store.put("heart_rate", 60, ts="2026-12-02T23:30:00+00:00")
+        self.assertIn("heart_rate", self.store.summary("2026-12-03"))
+        self.assertNotIn("heart_rate", self.store.summary("2026-12-02"))
+
+    def test_summary_excludes_next_midnight(self):
+        # 2026-12-03T22:30Z = 2026-12-03 23:30 Berlin -> noch 03.12.
+        self.store.put("weight", 80, ts="2026-12-03T22:30:00+00:00")
+        # 2026-12-03T23:30Z = 2026-12-04 00:30 Berlin -> 04.12.
+        self.store.put("weight", 81, ts="2026-12-03T23:30:00+00:00")
+        s = self.store.summary("2026-12-03")
+        self.assertEqual(s["weight"], 80)
+
+
 class MqttTest(unittest.TestCase):
     """MQTT-Publisher gegen einen Fake-Broker (Nachbau von MQTT 3.1.1)."""
 
