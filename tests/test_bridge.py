@@ -185,6 +185,20 @@ class CloudTest(unittest.TestCase):
         out = {x["metric"]: x["value"] for x in normalize_items(items)}
         self.assertEqual(out["steps"], 1200)   # 500 + 700, nicht 1700
 
+    def test_key_aliases(self):
+        from mibandbridge.mifitness import normalize_items
+
+        items = [
+            {"key": "single_heart_rate", "time": 1764680000, "value": '{"bpm": 70}'},
+            {"key": "auto_heart_rate", "time": 1764680100, "value": '{"bpm": 71}'},
+            {"key": "single_spo2", "time": 1764680200, "value": '{"spo2": 96}'},
+            {"key": "unbekannt", "time": 1764680300, "value": '{"x": 1}'},
+        ]
+        out = {x["metric"]: x["value"] for x in normalize_items(items)}
+        self.assertEqual(out["heart_rate"], 71)   # letzter gewinnt
+        self.assertEqual(out["spo2"], 96)
+        self.assertNotIn("unbekannt", out)
+
     # -- Signatur ------------------------------------------------------
     def test_rc4_known_vector(self):
         from mibandbridge.mifitness import rc4

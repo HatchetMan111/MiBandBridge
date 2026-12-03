@@ -53,9 +53,32 @@ KEY_SPO2 = "spo2"
 KEY_VITALITY = "vitality"
 KEY_VALID_STAND = "valid_stand"
 
+# Die Cloud liefert je nach Konto/Region andere Key-Namen. Bekannte Aliase
+# werden auf die Bridge-Metrik abgebildet; Unbekanntes wird verworfen.
+KEY_ALIASES = {
+    "single_heart_rate": KEY_HEART_RATE,
+    "heart_rate": KEY_HEART_RATE,
+    "auto_heart_rate": KEY_HEART_RATE,
+    "resting_heart_rate": KEY_RESTING_HEART_RATE,
+    "single_heart_rate_resting": KEY_RESTING_HEART_RATE,
+    "sleep": KEY_SLEEP,
+    "sleep_v2": KEY_SLEEP,
+    "steps": KEY_STEPS,
+    "daily_steps": KEY_STEPS,
+    "calories": KEY_CALORIES,
+    "weight": KEY_WEIGHT,
+    "spo2": KEY_SPO2,
+    "single_spo2": KEY_SPO2,
+    "vitality": KEY_VITALITY,
+    "valid_stand": KEY_VALID_STAND,
+}
+
 # Ein Startpunkt ~30 Tage vor 2026-05-30; Xiaomi-Watermarks sind global
 # fortlaufend (~78 Mrd./Tag). Zu klein = riesiger Erst-Sync.
-DEFAULT_START_WATERMARK = 157_500_000_000_000
+# 0 = alles ab Anfang; der Sync deckelt ueber max_pages und merkt sich den
+# Watermark, danach laeuft er inkrementell. Ein zu hoher Default (frueher
+# 157_500_000_000_000 ~ 2026-05) hat bei neuen Konten 0 Items geliefert.
+DEFAULT_START_WATERMARK = 0
 
 _UA = "Android-14-3.55.0i-samsung-SM-F721B-{a}-{b}"
 
@@ -651,7 +674,8 @@ def normalize_items(items: list[dict]) -> list[dict]:
     steps_by_ts: dict[str, dict] = {}
 
     for item in items:
-        key = item.get("key", "")
+        raw_key = item.get("key", "")
+        key = KEY_ALIASES.get(raw_key, "")
         ts = item.get("time") or item.get("update_time") or 0
         if not ts:
             ts = 0  # explizit: kein Zeitstempel -> _iso liefert "jetzt"

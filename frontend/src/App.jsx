@@ -41,12 +41,19 @@ async function api(path, opts) {
 }
 
 /* -------------------------------------------------------------- Sparkline */
-function Spark({ points, unit }) {
-  if (!points || points.length < 2) return <div className="empty">zu wenig Daten</div>;
-  const vals = points.map((p) => Number(p.value));
+function Spark({ points, unit, height = 120, color = 'var(--lime)' }) {
+  if (!points || points.length < 2) {
+    return (
+      <div className="empty" style={{padding: 12}}>
+        {points && points.length === 1 ? 'nur ein Wert' : 'zu wenig Daten'}
+      </div>
+    );
+  }
+  const vals = points.map((p) => Number(p.value)).filter((v) => !isNaN(v));
+  if (vals.length < 2) return <div className="empty" style={{padding: 12}}>keine Zahlen</div>;
   const min = Math.min(...vals), max = Math.max(...vals);
   const span = max - min || 1;
-  const W = 600, H = 120, P = 6;
+  const W = 640, H = height, P = 8;
   const xy = vals.map((v, i) => {
     const x = P + (i * (W - 2 * P)) / (vals.length - 1);
     const y = H - P - ((v - min) / span) * (H - 2 * P);
@@ -55,17 +62,46 @@ function Spark({ points, unit }) {
   const d = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
   const area = `${d} L${xy[xy.length - 1][0].toFixed(1)},${H - P} L${xy[0][0].toFixed(1)},${H - P} Z`;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Verlauf ${unit || ''}`}>
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Verlauf ${unit || ''}`}
+         style={{height}}>
       <line className="axis" x1={P} y1={H - P} x2={W - P} y2={H - P} />
-      <path className="area" d={area} />
-      <path className="line" d={d} />
-      <circle className="dot" cx={xy[xy.length - 1][0]} cy={xy[xy.length - 1][1]} r="3.5" />
+      <path className="area" d={area} style={{fill: color, opacity: 0.12}} />
+      <path className="line" d={d} style={{stroke: color}} />
+      {xy.filter((_, i) => i % Math.max(1, Math.floor(xy.length / 12)) === 0)
+         .map(([x, y], i) => (
+           <circle className="dot" key={i} cx={x} cy={y} r="2.5" style={{fill: color}} />
+         ))}
+    </svg>
+  );
+}
+
+/* -------------------------------------------------------------- Donut */
+function Donut({ segments, size = 120 }) {
+  const total = segments.reduce((a, s) => a + (s.value || 0), 0) || 1;
+  const r = size / 2 - 10, c = 2 * Math.PI * r;
+  let offset = 0;
+  return (
+    <svg viewBox={`0 0 ${size} ${size}`} style={{width: size, height: size}} role="img"
+         aria-label="Verteilung">
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--line)" strokeWidth="12" />
+      {segments.map((s, i) => {
+        const len = (s.value / total) * c;
+        const el = (
+          <circle key={i} cx={size / 2} cy={size / 2} r={r} fill="none"
+                  stroke={s.color || 'var(--lime)'} strokeWidth="12"
+                  strokeDasharray={`${len} ${c - len}`}
+                  strokeDashoffset={-offset}
+                  transform={`rotate(-90 ${size / 2} ${size / 2})`} />
+        );
+        offset += len;
+        return el;
+      })}
     </svg>
   );
 }
 
 /* ------------------------------------------------------------------- Seiten */
-function Uebersicht({ summary, devices, loading }) {
+function Uebersicht({ summary, devices, loading, seriesMap }) {
   const keys = ORDER.filter((k) => summary[k] !== undefined);
   const rest = Object.keys(summary).filter((k) => !k.endsWith('__ts') && !keys.includes(k));
   const all = [...keys, ...rest];
@@ -74,24 +110,66 @@ function Uebersicht({ summary, devices, loading }) {
     return (
       <div className="empty">
         Noch keine Daten.<br />
-        Unter <b>Quellen</b> einen Sync starten (BLE oder Mi-Fitness-Cloud).
+        Unter „Einrichtung" steht, was fehlt — meist der Cloud-Sync.
       </div>
     );
   }
+  const sleepSegs = [
+    { label: 'Tief', value: summary.sleep_deep || 0, color: '#7aa2f7' },
+    { label: 'REM', value: summary.sleep_rem || 0, color: '#c9a0f5' },
+    { label: 'Leicht', value: summary.sleep_light || 0, color: '#c9f464' },
+    { label: 'Wach', value: summary.sleep_awake || 0, color: '#ff6b6b' },
+  ].filter((x) => x.value > 0);
+  const sleepTotal = sleepSegs.reduce((a, s) => a + s.value, 0);
+
   return (
     <>
       <div className="grid">
-        {all.map((k) => (
-          <div className="card" key={k}>
-            <h2>{LABEL[k] || k}</h2>
-            <div className="val">
-              {fmt(summary[k])}
-              {UNIT[k] ? <span className="unit">{UNIT[k]}</span> : null}
+        {all.map((k) => {
+          const pts = seriesMap[k] || [];
+          const vals = pts.map((p) => Number(p.value)).filter((v) => !isNaN(v));
+          const delta = vals.length > 1 ? vals[vals.length - 1] - vals[0] : null;
+          return (
+            <div className="card" key={k}>
+              <h2>{LABEL[k] || k}</h2>
+              <div className="val">
+                {fmt(summary[k])}
+                {UNIT[k] ? <span className="unit">{UNIT[k]}</span> : null}
+              </div>
+              {delta !== null && (
+                <div className="ts" style={{color: delta >= 0 ? 'var(--lime)' : 'var(--red)'}}>
+                  {delta >= 0 ? '+' : ''}{fmt(delta)} im Verlauf
+                </div>
+              )}
+              <Spark points={pts} unit={UNIT[k]} height={54} />
+              <div className="ts">{shortTime(summary[`${k}__ts`])}</div>
             </div>
-            <div className="ts">{shortTime(summary[`${k}__ts`])}</div>
-          </div>
-        ))}
+          );
+        })}
       </div>
+
+      {sleepSegs.length > 0 && (
+        <>
+          <h2 className="sec">Schlafverteilung</h2>
+          <div className="panel" style={{display:'flex', gap:20, alignItems:'center', flexWrap:'wrap'}}>
+            <Donut segments={sleepSegs} size={130} />
+            <div style={{flex:1, minWidth:200}}>
+              {sleepSegs.map((s) => (
+                <div key={s.label} className="row" style={{margin:'4px 0', gap:8}}>
+                  <span style={{width:10, height:10, borderRadius:3, background:s.color, display:'inline-block'}} />
+                  <span style={{flex:1}}>{s.label}</span>
+                  <b>{fmt(s.value)} min</b>
+                  <span className="dim">{Math.round((s.value / (sleepTotal || 1)) * 100)} %</span>
+                </div>
+              ))}
+              <div className="ts" style={{marginTop:6}}>
+                Gesamt {fmt(summary.sleep_total != null ? summary.sleep_total : sleepTotal)} min
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
       {devices.length > 0 && (
         <>
           <h2 className="sec">Geräte</h2>
@@ -116,7 +194,7 @@ function Uebersicht({ summary, devices, loading }) {
   );
 }
 
-function Verlauf({ metrics, onPick, picked, series }) {
+function Verlauf({ metrics, onPick, picked, series, seriesMap }) {
   return (
     <>
       <div className="row">
@@ -126,17 +204,38 @@ function Verlauf({ metrics, onPick, picked, series }) {
           </button>
         ))}
       </div>
-      {!picked && <div className="empty">Metrik wählen</div>}
-      {picked && (
-        <div className="panel">
+      {!metrics.length && <div className="empty">Noch keine Metriken vorhanden.</div>}
+      {!!metrics.length && (
+        <div className="grid">
+          {metrics.map((m) => {
+            const pts = seriesMap[m] || [];
+            const vals = pts.map((p) => Number(p.value)).filter((v) => !isNaN(v));
+            const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+            return (
+              <div className="card" key={m}>
+                <h2>{LABEL[m] || m}</h2>
+                <div className="val">
+                  {vals.length ? fmt(vals[vals.length - 1]) : '–'}
+                  {UNIT[m] ? <span className="unit">{UNIT[m]}</span> : null}
+                </div>
+                <div className="ts">
+                  {vals.length} Werte{avg !== null ? ` · Ø ${fmt(avg)}` : ''}
+                </div>
+                <Spark points={pts} unit={UNIT[m]} height={70} />
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {picked && (seriesMap[picked] || []).length > 0 && (
+        <div className="panel" style={{marginTop:14}}>
           <h3>
-            {LABEL[picked] || picked} {UNIT[picked] ? `(${UNIT[picked]})` : ''} · {series.length} Werte
+            {LABEL[picked] || picked} · Rohwerte (letzte 12)
           </h3>
-          <Spark points={series} unit={UNIT[picked]} />
-          <table style={{ marginTop: 14 }}>
+          <table>
             <thead><tr><th>Zeit</th><th>Wert</th><th>Quelle</th></tr></thead>
             <tbody>
-              {series.slice(-12).reverse().map((s) => (
+              {seriesMap[picked].slice(-12).reverse().map((s) => (
                 <tr key={s.id}>
                   <td>{shortTime(s.ts)}</td>
                   <td>{fmt(s.value ?? s.text_value)}</td>
@@ -480,7 +579,7 @@ export default function App() {
   const [devices, setDevices] = useState([]);
   const [metrics, setMetrics] = useState([]);
   const [status, setStatus] = useState({});
-  const [series, setSeries] = useState([]);
+  const [seriesMap, setSeriesMap] = useState({});
   const [picked, setPicked] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -511,11 +610,21 @@ export default function App() {
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    if (!picked) return;
-    api(`/api/series?metric=${encodeURIComponent(picked)}&limit=200`)
-      .then(setSeries)
-      .catch((e) => flash(`Verlauf: ${e.message}`, 'err'));
-  }, [picked, flash]);
+    let cancel = false;
+    const want = picked ? [picked] : metrics;
+    if (!want.length) return;
+    Promise.all(want.map((m) =>
+      api(`/api/series?metric=${encodeURIComponent(m)}&limit=60`)
+        .then((rows) => [m, rows])
+        .catch(() => [m, []])))
+      .then((pairs) => {
+        if (cancel) return;
+        const next = {};
+        for (const [m, rows] of pairs) next[m] = rows;
+        setSeriesMap(next);
+      });
+    return () => { cancel = true; };
+  }, [picked, metrics, flash]);
 
   const act = async (path, body, label) => {
     setBusy(true);
@@ -658,9 +767,13 @@ export default function App() {
         </nav>
       </header>
       <main>
-        {tab === 'uebersicht' && <Uebersicht summary={summary} devices={devices} loading={loading} />}
+        {tab === 'uebersicht' && (
+          <Uebersicht summary={summary} devices={devices} loading={loading}
+                      seriesMap={seriesMap} />
+        )}
         {tab === 'verlauf' && (
-          <Verlauf metrics={metrics} picked={picked} onPick={setPicked} series={series} />
+          <Verlauf metrics={metrics} picked={picked} onPick={setPicked}
+                   seriesMap={seriesMap} />
         )}
         {tab === 'quellen' && (
           <Quellen status={status} busy={busy} msg={msg}
