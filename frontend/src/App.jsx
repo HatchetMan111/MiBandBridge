@@ -611,7 +611,7 @@ export default function App() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     let cancel = false;
-    const want = picked ? [picked] : metrics;
+    const want = metrics;
     if (!want.length) return;
     Promise.all(want.map((m) =>
       api(`/api/series?metric=${encodeURIComponent(m)}&limit=60`)
@@ -624,7 +624,7 @@ export default function App() {
         setSeriesMap(next);
       });
     return () => { cancel = true; };
-  }, [picked, metrics, flash]);
+  }, [metrics, flash]);
 
   const act = async (path, body, label) => {
     setBusy(true);
