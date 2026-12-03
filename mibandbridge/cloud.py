@@ -136,7 +136,7 @@ def start_login(store: Store | None, username: str, password: str,
     with _lock:
         # Immer frisch starten: eine abgelaufene Session aus einem Fehlversuch
         # wuerde sonst weiterverwendet und jeder neue Code scheitert.
-        if _state.login is None or _state.stage in ("error", "idle", "done"):
+        if _state.login is None or _state.stage in ("error", "idle", "done", "starting"):
             _state.login = Login(region)
             _state.stage = "starting"
         sess = _state.login
@@ -264,6 +264,7 @@ def sync(store: Store, *, max_pages: int = 8) -> int:
         creds = _refresh(creds)
         data = load_secrets()
         data.update(creds.as_secrets())
+        data["watermark"] = load_secrets().get("watermark", wm)  # nicht auf 0 zuruecksetzen
         save_secrets(data)
         api = MiFitnessApi(creds)
         items, new_wm = api.fetch_since(wm, max_pages=max_pages)

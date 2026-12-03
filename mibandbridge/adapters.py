@@ -65,9 +65,6 @@ def ingest_mi_fitness(store: Store, payload: dict, device: str | None = None) ->
             }
         )
     n = store.put_many(rows)
-    if payload.get("battery") is not None:
-        store.touch_device(device, label=payload.get("label"), model=payload.get("model"),
-                           battery=payload.get("battery"))
     store.touch_device(device, label=payload.get("label"), model=payload.get("model"),
                        battery=payload.get("battery"))
     store.log("mi_fitness", f"{n} Messwerte von {device}")

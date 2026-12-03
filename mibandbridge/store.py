@@ -119,7 +119,7 @@ class Store:
     def __init__(self, path: str | Path):
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
@@ -158,9 +158,7 @@ class Store:
             cur = c.execute(
                 """INSERT INTO samples (metric, ts, value, text_value, unit, source, device, meta, ingested_at)
                    VALUES (?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(metric, ts, source, device) DO UPDATE SET
-                     value=excluded.value, text_value=excluded.text_value,
-                     unit=excluded.unit, meta=excluded.meta, ingested_at=excluded.ingested_at""",
+                   ON CONFLICT(metric, ts, source, device) DO NOTHING""",
                 (
                     metric,
                     tstamp,
@@ -226,6 +224,10 @@ class Store:
             c.execute("INSERT INTO ingest_log (ts, source, info) VALUES (?,?,?)", (utcnow(), source, info))
 
     def get_config(self, key: str, default: str | None = None) -> str | None:
+        with self._lock:
+            return self._get_config(key, default)
+
+    def _get_config(self, key: str, default: str | None = None) -> str | None:
         row = self._conn.execute("SELECT value FROM config WHERE key=?", (key,)).fetchone()
         return row["value"] if row else default
 
@@ -245,7 +247,8 @@ class Store:
             sql += " AND device=?"
             args.append(device)
         sql += " ORDER BY ts DESC LIMIT 1"
-        return self._conn.execute(sql, args).fetchone()
+        with self._lock:
+            return self._conn.execute(sql, args).fetchone()
 
     def series(self, metric: str, *, since: str | None = None, limit: int = 500) -> list[sqlite3.Row]:
         sql = "SELECT * FROM samples WHERE metric=?"
@@ -255,42 +258,49 @@ class Store:
             args.append(normalize_ts(since))
         sql += " ORDER BY ts ASC LIMIT ?"
         args.append(limit)
-        return list(self._conn.execute(sql, args))
+        with self._lock:
+            return list(self._conn.execute(sql, args))
 
     def metrics(self) -> list[str]:
-        return [r["metric"] for r in self._conn.execute("SELECT DISTINCT metric FROM samples ORDER BY metric")]
+        with self._lock:
+            return [r["metric"] for r in self._conn.execute(
+                "SELECT DISTINCT metric FROM samples ORDER BY metric")]
+
+    def recent_log(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(
+                "SELECT * FROM ingest_log ORDER BY id DESC LIMIT ?", (limit,))]
 
     def devices(self) -> list[sqlite3.Row]:
-        return list(self._conn.execute("SELECT * FROM devices ORDER BY last_seen DESC"))
+        with self._lock:
+            return list(self._conn.execute("SELECT * FROM devices ORDER BY last_seen DESC"))
 
     def summary(self, day: str | None = None) -> dict[str, Any]:
         """Tageswerte: Summe fuer Zaehler, letzter Wert fuer Momentanwerte."""
-        import calendar
-
         now = datetime.now(timezone.utc)
         date = day or now.date().isoformat()
         try:
             first = datetime.fromisoformat(date).replace(tzinfo=timezone.utc)
         except ValueError:
             first = now
-        if day:
-            last = first.replace(hour=23, minute=59, second=59)
-        else:
-            last = now
+        # Immer den vollen Tag betrachten (auch ohne day-Argument), sonst
+        # fallen Samples von "vorhin" raus, wenn der UTC-Tag schon gewechselt hat.
+        last = first.replace(hour=23, minute=59, second=59)
         lo, hi = first.isoformat(timespec="seconds"), last.isoformat(timespec="seconds")
         additive = {"steps", "distance", "calories", "floors", "sleep_total", "sleep_deep",
                     "sleep_light", "sleep_rem", "sleep_awake", "active_minutes"}
         out: dict[str, Any] = {}
-        for metric in self.metrics():
-            rows = self._conn.execute(
-                "SELECT value, ts FROM samples WHERE metric=? AND ts >= ? AND ts <= ? ORDER BY ts ASC",
-                (metric, lo, hi),
-            ).fetchall()
-            if not rows:
-                continue
-            if metric in additive:
-                out[metric] = round(sum(r["value"] or 0 for r in rows), 2)
-            else:
-                out[metric] = rows[-1]["value"]
-            out[metric + "__ts"] = rows[-1]["ts"]
+        with self._lock:
+            for metric in self.metrics():
+                rows = self._conn.execute(
+                    "SELECT value, ts FROM samples WHERE metric=? AND ts >= ? AND ts <= ? ORDER BY ts ASC",
+                    (metric, lo, hi),
+                ).fetchall()
+                if not rows:
+                    continue
+                if metric in additive:
+                    out[metric] = round(sum(r["value"] or 0 for r in rows), 2)
+                else:
+                    out[metric] = rows[-1]["value"]
+                out[metric + "__ts"] = rows[-1]["ts"]
         return out

@@ -173,7 +173,9 @@ def mqtt_loop(store: Store, host: str, port: int, *, user: str | None = None,
 
     while True:
         try:
-            with Mqtt(host, port, client_id=client_id, user=user, password=password) as m:
+            # keepalive muss > publish-Intervall sein, sonst trennt der Broker
+            with Mqtt(host, port, client_id=client_id, user=user, password=password,
+                      keepalive=max(60, int(interval) + 30)) as m:
                 publish_once(store, m, prefix=prefix, discovery=discovery)
                 while True:
                     time.sleep(interval)

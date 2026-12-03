@@ -56,8 +56,12 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return self.headers.get("X-Token", "") == self.token
 
+    MAX_BODY = 1 << 20  # 1 MiB
+
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
+        if n > self.MAX_BODY:
+            return {}
         if not n:
             return {}
         try:
@@ -263,8 +267,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             secrets = {}
         ble_tool = self.store.get_config("ble_tool") or "miband-ble-poll"
-        log_rows = [dict(r) for r in self.store._conn.execute(
-            "SELECT * FROM ingest_log ORDER BY id DESC LIMIT 20")]
+        log_rows = self.store.recent_log(20)
         return {
             "mode": self.store.get_config("sync_mode") or "cloud",
             "mqtt": self._mqtt_status(),
@@ -304,8 +307,11 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def _file(self, name: str, *, inject_token: bool = False):
-        p = (WEB_DIR / name).resolve()
-        if not str(p).startswith(str(WEB_DIR.resolve())):
+        root = WEB_DIR.resolve()
+        p = (root / name).resolve()
+        try:
+            p.relative_to(root)          # blockt ../ und Symlink-Ausbruch
+        except ValueError:
             return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
         if not p.is_file():
             return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)

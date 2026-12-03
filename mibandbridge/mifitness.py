@@ -251,7 +251,7 @@ class Http:
                 text = e.read().decode("utf-8", "replace")
             except Exception:  # noqa: BLE001
                 text = "<Body nicht lesbar>"
-            return _Resp(e.code, e.headers, text, url)
+            return _Resp(e.code, e.headers or {}, text, url)
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise CloudAuthError(
                 f"Verbindung fehlgeschlagen: {method} {url}\n"
@@ -473,7 +473,7 @@ class Login:
         r2 = self.http.request("GET", end_url, follow=False)
         if r2.status == 200 and "Tips" in r2.text[:2000]:
             r2 = self.http.request("GET", end_url, follow=False)
-        ext = r2.headers.get("extension-pragma") or ""
+        ext = (r2.headers or {}).get("extension-pragma") or ""
         ssecurity = ""
         if ext:
             try:
@@ -629,10 +629,19 @@ def _parse_value(item: dict):
         return raw
 
 
-def _iso(ts: int) -> str:
+def _iso(ts) -> str:
+    """Sekunden oder Millisekunden -> ISO-UTC. 0/None -> jetzt (kein Crash)."""
     try:
-        return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat(timespec="seconds")
-    except (ValueError, OSError, TypeError):
+        v = float(ts)
+    except (TypeError, ValueError):
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if v <= 0:
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if v > 1e11:          # Millisekunden
+        v /= 1000.0
+    try:
+        return datetime.fromtimestamp(v, tz=timezone.utc).isoformat(timespec="seconds")
+    except (ValueError, OSError, OverflowError):
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
@@ -644,6 +653,8 @@ def normalize_items(items: list[dict]) -> list[dict]:
     for item in items:
         key = item.get("key", "")
         ts = item.get("time") or item.get("update_time") or 0
+        if not ts:
+            ts = 0  # explizit: kein Zeitstempel -> _iso liefert "jetzt"
         val = _parse_value(item)
         if not isinstance(val, dict):
             continue
@@ -673,7 +684,8 @@ def normalize_items(items: list[dict]) -> list[dict]:
                 put("sleep_deep", val.get("sleep_deep_duration"), when)
                 put("sleep_light", val.get("sleep_light_duration"), when)
                 put("sleep_rem", val.get("sleep_rem_duration", val.get("rem_duration")), when)
-                put("sleep_awake", val.get("awake_count"), when)
+                awake_dur = val.get("awake_duration") or val.get("sleep_awake_duration")
+                put("sleep_awake", awake_dur, when)   # Anzahl (awake_count) ist keine Dauer
                 put("sleep_efficiency", val.get("sleep_efficiency"), when)
                 put("sleep_avg_hr", val.get("avg_hr"), when)
         elif key == KEY_WEIGHT:

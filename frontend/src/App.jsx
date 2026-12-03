@@ -154,7 +154,7 @@ function Verlauf({ metrics, onPick, picked, series }) {
 function Quellen({ status, onSync, onBle, busy, msg, mqtt, onMqtt, mqttMsg,
                     onLogin, onCode, onLogout, onResend }) {
   const [userId, setUserId] = useState((status.cloud_login && status.cloud_login.username) || '');
-  const [token, setToken] = useState('');
+  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const login = status.cloud_login || {};
   const [host, setHost] = useState((mqtt && mqtt.host) || '');
@@ -233,11 +233,11 @@ function Quellen({ status, onSync, onBle, busy, msg, mqtt, onMqtt, mqttMsg,
             <input value={userId} onChange={(e) => setUserId(e.target.value)}
                    placeholder="name@example.com" autoComplete="username" />
             <label>Passwort</label>
-            <input value={token} onChange={(e) => setToken(e.target.value)}
+            <input value={password} onChange={(e) => setPassword(e.target.value)}
                    type="password" autoComplete="current-password" />
             <div className="row" style={{marginTop: 12}}>
               <button className="act" disabled={busy}
-                      onClick={() => onLogin(userId, token)}>
+                      onClick={() => onLogin(userId, password)}>
                 Anmelden
               </button>
               {status.cloud_ready && (
@@ -501,13 +501,13 @@ export default function App() {
       setDevices(d);
       setMetrics(m);
       setStatus(st);
-      if (!picked && m.length) setPicked(m.includes('steps') ? 'steps' : m[0]);
+      if (m.length) setPicked((cur) => cur || (m.includes('steps') ? 'steps' : m[0]));
     } catch (e) {
       flash(`Laden fehlgeschlagen: ${e.message}`, 'err');
     } finally {
       setLoading(false);
     }
-  }, [flash, picked]);
+  }, [flash]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
@@ -515,7 +515,7 @@ export default function App() {
     api(`/api/series?metric=${encodeURIComponent(picked)}&limit=200`)
       .then(setSeries)
       .catch((e) => flash(`Verlauf: ${e.message}`, 'err'));
-  }, [picked, flash, summary]);
+  }, [picked, flash]);
 
   const act = async (path, body, label) => {
     setBusy(true);
@@ -637,7 +637,7 @@ export default function App() {
   const tabs = [
     ['uebersicht', 'Übersicht'], ['verlauf', 'Verlauf'],
     ['quellen', 'Quellen'], ['einrichtung', 'Einrichtung'],
-    ['einstellungen', 'Einstellungen'],
+    ['sensorliste', 'Sensoren'], ['einstellungen', 'Einstellungen'],
   ];
   const modeLabel = status.mode === 'ble' ? 'BLE' : status.mode === 'cloud' ? 'Cloud' : status.mode || '–';
 

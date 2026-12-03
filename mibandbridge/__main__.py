@@ -50,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("sync", help="Mi-Fitness-Export holen")
     s.add_argument("--force", action="store_true")
     s.add_argument("--tool", default=None, help="Pfad zum Export-Werkzeug")
+    s.add_argument("--mode", choices=["cloud", "ble", "tool"], default=None,
+                   help="Quelle (Standard: config sync_mode)")
 
     s = sub.add_parser("import", help="JSON-Datei importieren")
     s.add_argument("file")
@@ -108,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "sync":
-        n = run_sync(store, force=a.force, tool=a.tool)
+        n = run_sync(store, force=a.force, tool=a.tool, mode=a.mode)
         print(f"{n} Messwerte importiert")
         return 0
 

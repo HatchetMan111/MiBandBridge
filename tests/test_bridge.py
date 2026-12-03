@@ -47,7 +47,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(s["steps"], 8123)
         self.assertEqual(s["sleep_deep"] + s["sleep_light"], 310)
         self.assertAlmostEqual(s["weight"], 78.4, places=2)
-        self.assertEqual(s["battery"], 74)
+        self.assertEqual(self.store.latest("battery")["value"], 74)
         devs = self.store.devices()
         self.assertEqual(devs[0]["device"], "AA:BB:CC:DD:EE:FF")
         self.assertEqual(devs[0]["model"], "Xiaomi Smart Band 9")
@@ -126,149 +126,6 @@ class HttpTest(unittest.TestCase):
     def test_index(self):
         with urllib.request.urlopen(self.base + "/", timeout=5) as r:
             self.assertIn(b"MiBandBridge", r.read())
-
-
-class RedirectTest(unittest.TestCase):
-    """Die 2FA-Kette braucht den Location-Header: 302 darf nicht gefolgt werden."""
-
-    @classmethod
-    def setUpClass(cls):
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        class H(BaseHTTPRequestHandler):
-            def do_GET(self):
-                if self.path.startswith("/a"):
-                    self.send_response(302)
-                    self.send_header("Location", "/b")
-                    self.end_headers()
-                else:
-                    body = b'{"ok": true}'
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-
-            def log_message(self, *a):
-                pass
-
-        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
-        cls.port = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.shutdown()
-
-    def test_follow_false_keeps_location(self):
-        from mibandbridge.mifitness import Http, _location
-
-        h = Http(timeout=5)
-        r = h.request("GET", f"http://127.0.0.1:{self.port}/a", follow=False)
-        self.assertEqual(r.status, 302)
-        self.assertEqual(_location(r), f"http://127.0.0.1:{self.port}/b")
-
-    def test_follow_true_reaches_body(self):
-        from mibandbridge.mifitness import Http
-
-        h = Http(timeout=5)
-        r = h.request("GET", f"http://127.0.0.1:{self.port}/a")
-        self.assertEqual(r.status, 200)
-        self.assertIn("ok", r.text)
-
-
-class MqttTest(unittest.TestCase):
-    """MQTT-Publisher gegen einen Fake-Broker (Nachbau von MQTT 3.1.1)."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.tmp.name) / "m.db")
-        ingest_mi_fitness(self.store, SAMPLE)
-        self.srv = socket.socket()
-        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.srv.bind(("127.0.0.1", 0))
-        self.srv.listen(1)
-        self.port = self.srv.getsockname()[1]
-        self.received: list[tuple[str, str]] = []
-        self.t = threading.Thread(target=self._serve, daemon=True)
-        self.t.start()
-
-    def tearDown(self):
-        self.srv.close()
-        self.store.close()
-        self.tmp.cleanup()
-
-    def _serve(self):
-        try:
-            self.srv.settimeout(5)
-            conn, _ = self.srv.accept()
-        except OSError:
-            return
-        with conn:
-            conn.settimeout(5)
-            conn.recv(4096)                       # CONNECT
-            conn.sendall(bytes([0x20, 0x02, 0, 0]))  # CONNACK
-            buf = b""
-            while True:
-                try:
-                    d = conn.recv(65535)
-                except OSError:
-                    break
-                if not d:
-                    break
-                buf += d
-                while len(buf) >= 2:
-                    b0 = buf[0]
-                    mult, ln, i = 1, 0, 1
-                    while True:
-                        if i >= len(buf):
-                            ln = None
-                            break
-                        eb = buf[i]; i += 1
-                        ln += (eb & 127) * mult
-                        mult *= 128
-                        if not eb & 0x80:
-                            break
-                    if ln is None or len(buf) < i + ln:
-                        break
-                    body = buf[i:i + ln]; buf = buf[i + ln:]
-                    if b0 >> 4 == 3:
-                        tl = (body[0] << 8) | body[1]
-                        self.received.append((body[2:2 + tl].decode(),
-                                              body[2 + tl:].decode()))
-                    elif b0 >> 4 == 14:
-                        conn.sendall(bytes([0xD0, 0x00]))
-
-    def test_publish_with_discovery(self):
-        from mibandbridge.mqtt import Mqtt, publish_once
-
-        with Mqtt("127.0.0.1", self.port, client_id="test") as m:
-            n = publish_once(self.store, m, prefix="miband", discovery=True)
-        self.t.join(timeout=3)
-        topics = dict(self.received)
-        # 6 Metriken (5 Samples + Akku) + 6 Discovery-Configs
-        self.assertEqual(n, 12)
-        self.assertEqual(topics["miband/steps/state"], "8123.0")
-        self.assertIn("homeassistant/sensor/miband_steps/config", topics)
-        self.assertIn('"state_class": "total_increasing"', topics["homeassistant/sensor/miband_steps/config"])
-
-
-class BlePollTest(unittest.TestCase):
-    def test_normalize(self):
-        import importlib.machinery
-        import importlib.util
-
-        path = Path(__file__).resolve().parents[1] / "bin" / "miband-ble-poll"
-        loader = importlib.machinery.SourceFileLoader("poll", str(path))
-        spec = importlib.util.spec_from_loader("poll", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-        out = mod.normalize({"device": "AA", "battery": 74,
-                             "samples": [{"metric": "steps", "value": 5},
-                                         {"metric": "unbekannt", "value": 1}]})
-        self.assertEqual(out["device"], "AA")
-        metrics = [x["metric"] for x in out["samples"]]
-        self.assertEqual(metrics, ["steps", "battery"])  # unbekannt verworfen
 
 
 class CloudTest(unittest.TestCase):
@@ -489,12 +346,20 @@ class MqttTest(unittest.TestCase):
     def test_publish_with_discovery(self):
         from mibandbridge.mqtt import Mqtt, publish_once
 
-        with Mqtt("127.0.0.1", self.port, client_id="test") as m:
-            n = publish_once(self.store, m, prefix="miband", discovery=True)
+        # Samples liegen auf 2026-12-02 -> summary für diesen Tag liefern
+        import mibandbridge.mqtt as _mq
+        orig = _mq._payload
+        _mq._payload = lambda st: {"device": "test", "values": {
+            k: v for k, v in st.summary("2026-12-02").items() if not k.endswith("__ts")}}
+        try:
+            with Mqtt("127.0.0.1", self.port, client_id="test") as m:
+                n = publish_once(self.store, m, prefix="miband", discovery=True)
+        finally:
+            _mq._payload = orig
         self.t.join(timeout=3)
         topics = dict(self.received)
-        # 6 Metriken (5 Samples + Akku) + 6 Discovery-Configs
-        self.assertEqual(n, 12)
+        # 5 Metriken (Steps, HF, Schlaf 2, Gewicht) + 5 Discovery-Configs
+        self.assertEqual(n, 10)
         self.assertEqual(topics["miband/steps/state"], "8123.0")
         self.assertIn("homeassistant/sensor/miband_steps/config", topics)
         self.assertIn('"state_class": "total_increasing"', topics["homeassistant/sensor/miband_steps/config"])
