@@ -261,6 +261,59 @@ class Store:
         with self._lock:
             return list(self._conn.execute(sql, args))
 
+    def series_agg(self, metric: str, *, since: str | None = None,
+                   agg: str = "day", limit: int = 500) -> list[sqlite3.Row]:
+        """Zeitreihe aggregiert (day=pro Tag, hour=pro Stunde, week=pro Woche).
+
+        liefert {ts, value, min, max, avg, count} - fuer Charts mit Achsen.
+        """
+        if agg not in ("day", "hour", "week"):
+            return self.series(metric, since=since, limit=limit)
+        # Bucket wird aus ts gebildet; day/hour ueber substr, week ueber strftime.
+        fn = {"day": "substr(ts, 1, 10)",
+              "hour": "substr(ts, 1, 13)",
+              "week": "strftime('%Y-W%W', ts)"}[agg]
+        sql = (f"SELECT {fn} AS bucket, value, ts FROM samples "
+               f"WHERE metric=?")
+        args: list = [metric]
+        if since:
+            sql += " AND ts >= ?"
+            args.append(normalize_ts(since))
+        sql += " ORDER BY ts ASC"
+        with self._lock:
+            raw = list(self._conn.execute(sql, args))
+        buckets: dict[str, list] = {}
+        for r in raw:
+            key = r["bucket"]
+            if agg == "day":
+                key = r["ts"][:10]
+            buckets.setdefault(key, []).append(r["value"])
+        out = []
+        for key in sorted(buckets):
+            vals = [v for v in buckets[key] if v is not None]
+            if not vals:
+                continue
+            if agg == "day":
+                ts = f"{key}T23:59:00+00:00"
+            elif agg == "hour":
+                ts = f"{key}:00:00+00:00"
+            else:
+                ts = key
+            out.append({
+                "bucket": key, "ts": ts, "value": round(sum(vals) / len(vals), 2),
+                "min": min(vals), "max": max(vals),
+                "avg": round(sum(vals) / len(vals), 2), "count": len(vals),
+            })
+        return out[-limit:]
+
+    def metric_range(self) -> dict:
+        with self._lock:
+            rows = list(self._conn.execute(
+                "SELECT metric, MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS n "
+                "FROM samples GROUP BY metric"))
+        return {r["metric"]: {"first": r["first"], "last": r["last"],
+                              "count": r["n"]} for r in rows}
+
     def metrics(self) -> list[str]:
         with self._lock:
             return [r["metric"] for r in self._conn.execute(

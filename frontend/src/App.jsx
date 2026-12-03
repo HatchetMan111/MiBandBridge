@@ -100,6 +100,96 @@ function Donut({ segments, size = 120 }) {
   );
 }
 
+
+/* -------------------------------------------------------------- TimeChart */
+function fmtTick(ts, span) {
+  const d = new Date(ts);
+  if (isNaN(d)) return '';
+  if (span > 3 * 86400) return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+  return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+}
+
+function TimeChart({ data, unit, height = 240, color = 'var(--lime)' }) {
+  const [hover, setHover] = useState(null);
+  const [zoom, setZoom] = useState(null);
+  if (!data || data.length < 2) {
+    return <div className="empty" style={{ padding: 16 }}>zu wenig Daten für ein Diagramm</div>;
+  }
+  const W = 760, H = height, PL = 44, PR = 10, PT = 12, PB = 26;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const n = data.length;
+  const i0 = zoom ? zoom[0] : 0, i1 = zoom ? zoom[1] : n - 1;
+  const view = data.slice(i0, i1 + 1);
+  const vals = view.map((d) => Number(d.value)).filter((v) => !isNaN(v));
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const span = hi - lo || 1;
+  const x = (i) => PL + ((i - i0) / Math.max(1, (i1 - i0))) * iw;
+  const y = (v) => PT + ih - ((v - lo) / span) * ih;
+  const t0 = new Date(view[0].ts).getTime(), t1 = new Date(view[view.length - 1].ts).getTime();
+  const tspan = t1 - t0 || 1;
+  const line = view.map((d, k) => `${k ? 'L' : 'M'}${x(i0 + k).toFixed(1)},${y(Number(d.value)).toFixed(1)}`).join(' ');
+  const area = `${line} L${x(i1).toFixed(1)},${PT + ih} L${x(i0).toFixed(1)},${PT + ih} Z`;
+  const onMove = (ev) => {
+    const r = ev.currentTarget.getBoundingClientRect();
+    const px = ((ev.clientX - r.left) / r.width) * W;
+    const idx = Math.round(i0 + ((px - PL) / iw) * (i1 - i0));
+    setHover({ i: Math.max(i0, Math.min(i1, idx)) });
+  };
+  const doZoom = (factor) => {
+    const cur = i1 - i0;
+    const next = Math.max(2, Math.min(n - 1, Math.round(cur * factor)));
+    const center = hover ? hover.i : Math.round((i0 + i1) / 2);
+    let a = Math.max(0, center - Math.round(next / 2));
+    let b = Math.min(n - 1, a + next);
+    a = Math.max(0, b - next);
+    setZoom(next >= n - 1 ? null : [a, b]);
+  };
+  const hd = hover ? view[hover.i - i0] : null;
+  return (
+    <div>
+      <div className="row" style={{ margin: '0 0 6px', gap: 6 }}>
+        <button className="ghost" style={{ padding: '3px 9px', fontSize: 12 }} onClick={() => doZoom(0.5)}>+ Zoom</button>
+        <button className="ghost" style={{ padding: '3px 9px', fontSize: 12 }} onClick={() => doZoom(2)}>− Zoom</button>
+        {zoom && <button className="ghost" style={{ padding: '3px 9px', fontSize: 12 }} onClick={() => setZoom(null)}>Reset</button>}
+        <span className="dim" style={{ fontSize: 12 }}>
+          {view.length} Punkte · {fmtTick(view[0].ts, tspan)} – {fmtTick(view[view.length - 1].ts, tspan)}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height }}
+           onMouseMove={onMove} onMouseLeave={() => setHover(null)} role="img" aria-label="Verlauf">
+        {[0, 1, 2, 3, 4].map((t) => {
+          const v = lo + (span * t) / 4;
+          const yy = y(v);
+          return (
+            <g key={t}>
+              <line className="axis" x1={PL} y1={yy} x2={W - PR} y2={yy} />
+              <text x={PL - 6} y={yy + 3} textAnchor="end" fontSize="9" fill="var(--dim)">{fmt(v)}</text>
+            </g>
+          );
+        })}
+        <path className="area" d={area} style={{ fill: color, opacity: 0.12 }} />
+        <path className="line" d={line} style={{ stroke: color }} />
+        {[0, 1, 2, 3, 4].map((t) => {
+          const idx = Math.round(i0 + ((i1 - i0) * t) / 4);
+          return (
+            <text key={t} x={x(idx)} y={H - 8} textAnchor="middle" fontSize="9"
+                  fill="var(--dim)">{fmtTick(view[idx - i0].ts, tspan)}</text>
+          );
+        })}
+        {hover && (
+          <g>
+            <line x1={x(hover.i)} y1={PT} x2={x(hover.i)} y2={PT + ih} stroke="var(--dim)" strokeDasharray="3 3" />
+            <circle cx={x(hover.i)} cy={y(Number(hd.value))} r="4" style={{ fill: color }} />
+          </g>
+        )}
+      </svg>
+      {hd && (
+        <div className="ts">{shortTime(hd.ts)} · <b>{fmt(hd.value)} {unit || ''}</b>{hd.count ? ` · ${hd.count} Messungen` : ''}</div>
+      )}
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------- Seiten */
 function Uebersicht({ summary, devices, loading, seriesMap }) {
   const keys = ORDER.filter((k) => summary[k] !== undefined);
@@ -194,7 +284,7 @@ function Uebersicht({ summary, devices, loading, seriesMap }) {
   );
 }
 
-function Verlauf({ metrics, onPick, picked, series, seriesMap }) {
+function Verlauf({ metrics, onPick, picked, seriesMap, ranges, agg, setAgg, detail }) {
   return (
     <>
       <div className="row">
@@ -205,37 +295,29 @@ function Verlauf({ metrics, onPick, picked, series, seriesMap }) {
         ))}
       </div>
       {!metrics.length && <div className="empty">Noch keine Metriken vorhanden.</div>}
-      {!!metrics.length && (
-        <div className="grid">
-          {metrics.map((m) => {
-            const pts = seriesMap[m] || [];
-            const vals = pts.map((p) => Number(p.value)).filter((v) => !isNaN(v));
-            const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-            return (
-              <div className="card" key={m}>
-                <h2>{LABEL[m] || m}</h2>
-                <div className="val">
-                  {vals.length ? fmt(vals[vals.length - 1]) : '–'}
-                  {UNIT[m] ? <span className="unit">{UNIT[m]}</span> : null}
-                </div>
-                <div className="ts">
-                  {vals.length} Werte{avg !== null ? ` · Ø ${fmt(avg)}` : ''}
-                </div>
-                <Spark points={pts} unit={UNIT[m]} height={70} />
-              </div>
-            );
-          })}
+      {picked && detail && (
+        <div className="panel">
+          <div className="row" style={{ margin: '0 0 8px' }}>
+            <h3 style={{ margin: 0 }}>{LABEL[picked] || picked}</h3>
+            <span className="spacer" />
+            {['hour', 'day', 'week'].map((a) => (
+              <button key={a} className={agg === a ? 'act' : 'ghost'}
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => setAgg(a)}>
+                {a === 'hour' ? 'Stunden' : a === 'day' ? 'Tage' : 'Wochen'}
+              </button>
+            ))}
+          </div>
+          <TimeChart data={detail} unit={UNIT[picked]} />
         </div>
       )}
-      {picked && (seriesMap[picked] || []).length > 0 && (
-        <div className="panel" style={{marginTop:14}}>
-          <h3>
-            {LABEL[picked] || picked} · Rohwerte (letzte 12)
-          </h3>
+      {picked && (
+        <div className="panel">
+          <h3>{LABEL[picked] || picked} · Rohwerte (letzte 12)</h3>
           <table>
             <thead><tr><th>Zeit</th><th>Wert</th><th>Quelle</th></tr></thead>
             <tbody>
-              {seriesMap[picked].slice(-12).reverse().map((s) => (
+              {(seriesMap[picked] || []).slice(-12).reverse().map((s) => (
                 <tr key={s.id}>
                   <td>{shortTime(s.ts)}</td>
                   <td>{fmt(s.value ?? s.text_value)}</td>
@@ -244,6 +326,29 @@ function Verlauf({ metrics, onPick, picked, series, seriesMap }) {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {!!metrics.length && (
+        <div className="grid">
+          {metrics.map((m) => {
+            const pts = seriesMap[m] || [];
+            const vals = pts.map((p) => Number(p.value)).filter((v) => !isNaN(v));
+            const r = ranges[m] || {};
+            return (
+              <div className="card" key={m}>
+                <h2>{LABEL[m] || m}</h2>
+                <div className="val">
+                  {vals.length ? fmt(vals[vals.length - 1]) : '–'}
+                  {UNIT[m] ? <span className="unit">{UNIT[m]}</span> : null}
+                </div>
+                <div className="ts">
+                  {vals.length} Werte{r.count ? ` · gesamt ${r.count}` : ''}
+                  {vals.length ? ` · Ø ${fmt(vals.reduce((a, b) => a + b, 0) / vals.length)}` : ''}
+                </div>
+                <Spark points={pts} unit={UNIT[m]} height={64} />
+              </div>
+            );
+          })}
         </div>
       )}
     </>
@@ -580,6 +685,9 @@ export default function App() {
   const [metrics, setMetrics] = useState([]);
   const [status, setStatus] = useState({});
   const [seriesMap, setSeriesMap] = useState({});
+  const [ranges, setRanges] = useState({});
+  const [agg, setAgg] = useState('day');
+  const [detail, setDetail] = useState([]);
   const [picked, setPicked] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -593,9 +701,11 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const [s, d, m, st] = await Promise.all([
-        api('/api/summary'), api('/api/devices'), api('/api/metrics'), api('/api/status'),
+      const [s, d, m, st, rg] = await Promise.all([
+        api('/api/summary'), api('/api/devices'), api('/api/metrics'),
+        api('/api/status'), api('/api/range'),
       ]);
+      setRanges(rg || {});
       setSummary(s.values || {});
       setDevices(d);
       setMetrics(m);
@@ -625,6 +735,15 @@ export default function App() {
       });
     return () => { cancel = true; };
   }, [metrics, flash]);
+
+  useEffect(() => {
+    if (!picked) { setDetail([]); return; }
+    let cancel = false;
+    api(`/api/series?metric=${encodeURIComponent(picked)}&agg=${agg}&limit=400`)
+      .then((rows) => { if (!cancel) setDetail(rows); })
+      .catch(() => { if (!cancel) setDetail([]); });
+    return () => { cancel = true; };
+  }, [picked, agg, ranges]);
 
   const act = async (path, body, label) => {
     setBusy(true);
@@ -773,7 +892,8 @@ export default function App() {
         )}
         {tab === 'verlauf' && (
           <Verlauf metrics={metrics} picked={picked} onPick={setPicked}
-                   seriesMap={seriesMap} />
+                   seriesMap={seriesMap} ranges={ranges} agg={agg} setAgg={setAgg}
+                   detail={detail} />
         )}
         {tab === 'quellen' && (
           <Quellen status={status} busy={busy} msg={msg}

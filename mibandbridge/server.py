@@ -98,9 +98,17 @@ class Handler(BaseHTTPRequestHandler):
             metric = (q.get("metric") or [""])[0]
             if not metric:
                 return self._json({"error": "metric fehlt"}, HTTPStatus.BAD_REQUEST)
-            rows = self.store.series(metric, since=(q.get("since") or [None])[0],
-                                     limit=int((q.get("limit") or ["500"])[0]))
+            since = (q.get("since") or [None])[0]
+            limit = int((q.get("limit") or ["500"])[0])
+            agg = (q.get("agg") or [""])[0]
+            if agg:
+                rows = self.store.series_agg(metric, since=since, agg=agg,
+                                             limit=limit)
+            else:
+                rows = self.store.series(metric, since=since, limit=limit)
             return self._json([dict(r) for r in rows])
+        if u.path == "/api/range":
+            return self._json(self.store.metric_range())
         if u.path == "/api/last":
             metric = (q.get("metric") or [""])[0]
             row = self.store.latest(metric)

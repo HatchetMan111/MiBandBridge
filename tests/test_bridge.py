@@ -295,6 +295,38 @@ class RedirectTest(unittest.TestCase):
         self.assertIn("ok", r.text)
 
 
+class AggTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "a.db")
+        for h in range(0, 24, 6):
+            self.store.put("heart_rate", 60 + h, ts=f"2026-12-02T{h:02d}:30:00Z",
+                           source="t")
+        self.store.put("heart_rate", 70, ts="2026-12-03T01:00:00Z", source="t")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_day_aggregation(self):
+        rows = self.store.series_agg("heart_rate", agg="day")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["bucket"], "2026-12-02")
+        self.assertEqual(rows[0]["count"], 4)
+        self.assertEqual(rows[0]["min"], 60)
+        self.assertEqual(rows[0]["max"], 78)
+        self.assertAlmostEqual(rows[0]["avg"], 69.0, places=1)
+
+    def test_hour_aggregation(self):
+        rows = self.store.series_agg("heart_rate", agg="hour")
+        self.assertEqual(len(rows), 5)
+
+    def test_range(self):
+        r = self.store.metric_range()
+        self.assertEqual(r["heart_rate"]["count"], 5)
+        self.assertTrue(r["heart_rate"]["first"].startswith("2026-12-02T00"))
+
+
 class MqttTest(unittest.TestCase):
     """MQTT-Publisher gegen einen Fake-Broker (Nachbau von MQTT 3.1.1)."""
 
